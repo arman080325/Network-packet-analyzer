@@ -18,8 +18,8 @@ class Logger:
         self._pkt_path   = os.path.join(log_dir, f"packets_{ts}.csv")
         self._alert_path = os.path.join(log_dir, f"alerts_{ts}.txt")
 
-        self._pkt_file   = open(self._pkt_path,   "w", newline="", buffering=1)
-        self._alert_file = open(self._alert_path,  "w", buffering=1)
+        self._pkt_file   = open(self._pkt_path,   "w", newline="", buffering=1, encoding="utf-8")
+        self._alert_file = open(self._alert_path,  "w", buffering=1, encoding="utf-8")
 
         self._writer = csv.DictWriter(
             self._pkt_file,

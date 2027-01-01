@@ -36,9 +36,21 @@ WEIGHTS = {
     "CREDENTIAL EXPOSURE": 35,
     "C2 BEACONING":        38,
     "SUSPICIOUS PORT":     22,
-    "LARGE PACKET":        10,
-    "LOW TTL":              5,
+    "UDP SCAN":            25,
+    "HOST SWEEP":          28,
+    "FIN SCAN":            20,
+    "BRUTE FORCE":         38,
+    "RANDOM DOMAINS":      30,
+    "EXECUTABLE DOWNLOAD": 22,
+    "LARGE UPLOAD":         8,
+    "SCRIPT CONNECTION":    10,
+    "WEAK TLS":             3,
+    "LARGE PACKET":         5,
+    "LOW TTL":              2,
 }
+
+SEVERITY_FACTOR   = {"CRITICAL": 1.8, "WARNING": 1.0, "INFO": 0.3}
+CONFIDENCE_FACTOR = {"high": 1.0, "medium": 0.75, "low": 0.3}
 
 DEFAULT_WEIGHT = 12
 HALF_LIFE_SEC  = 90.0          # score halves every 90 seconds of silence
@@ -127,3 +139,36 @@ class ThreatScorer:
             return
         host["score"] *= 0.5 ** (dt / HALF_LIFE_SEC)
         host["last"] = now
+
+
+def score_findings(findings, now=None, half_life=None) -> dict:
+    """Score every address named in a list of findings.
+
+    Returns {ip: {"score", "level", "findings"}}. The address that did something
+    is scored; the address it was done to is marked "affected" instead, because
+    being attacked doesn't make a device an attacker. With a half_life (live
+    traffic), old findings fade; a saved capture is judged as a whole.
+    """
+    hosts = {}
+
+    def entry(ip):
+        return hosts.setdefault(ip, {"score": 0.0, "level": "clean", "findings": [], "affected": False})
+
+    for f in findings:
+        points = (WEIGHTS.get(f["type"], DEFAULT_WEIGHT) * SEVERITY_FACTOR[f["severity"]]
+                  * CONFIDENCE_FACTOR[f["confidence"]])
+        if half_life and now:
+            points *= 0.5 ** (max(0.0, now - f["last"]) / half_life)
+        if f["attacker"]:
+            e = entry(f["attacker"])
+            e["score"] += points
+            e["findings"].append(f["id"])
+        if f["victim"]:
+            e = entry(f["victim"])
+            e["findings"].append(f["id"])
+            e["affected"] = e["affected"] or (f["severity"] != "INFO" and f["confidence"] != "low")
+    for e in hosts.values():
+        e["score"] = round(min(e["score"], 100.0), 1)
+        e["level"] = ("malicious" if e["score"] >= 45 else "suspicious" if e["score"] >= 15
+                      else "affected" if e["affected"] else "clean")
+    return hosts

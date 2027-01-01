@@ -14,11 +14,6 @@ import argparse
 import sys
 import os
 import time
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 from datetime import datetime
 
 from core.analyzer import PacketAnalyzer
@@ -52,7 +47,7 @@ Examples:
     parser.add_argument("-c", "--count",      type=int, default=0,
                         help="Packet count limit (0 = unlimited)")
     parser.add_argument("-f", "--filter",     default="",
-                        help='BPF filter (e.g. "tcp port 80")')
+                        help='BPF filter for live capture (e.g. "tcp port 80")')
     parser.add_argument("-t", "--timeout",    type=int, default=0,
                         help="Auto-stop after N seconds")
     parser.add_argument("-o", "--output",     default=None,
@@ -65,10 +60,10 @@ Examples:
                         help="Simulated traffic demo (no root needed)")
     parser.add_argument("--dashboard",        action="store_true",
                         help="Launch live web dashboard (opens browser)")
+    parser.add_argument("--no-browser",       action="store_true",
+                        help="Don't open the browser with --dashboard")
     parser.add_argument("--http-port",        type=int, default=8080, dest="http_port",
                         help="HTTP port for dashboard (default: 8080)")
-    parser.add_argument("--ws-port",          type=int, default=8765, dest="ws_port",
-                        help="WebSocket port (default: 8765)")
     parser.add_argument("--threshold-syn",    type=int, default=100, dest="threshold_syn",
                         help="SYN flood threshold (pkts/sec). Default: 100")
     parser.add_argument("--threshold-port",   type=int, default=20, dest="threshold_port",
@@ -77,37 +72,22 @@ Examples:
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):        # Windows consoles default to an encoding without symbols
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     args = parse_args()
     Display.banner()
 
-    # ── Dashboard mode — delegates to frontend/server.py ──────────────────
+    # ── Dashboard mode — the web app, served from this computer ───────────
     if args.dashboard:
-        Display.info("Launching live dashboard…")
-        import subprocess, webbrowser
-        cmd = [sys.executable, "frontend/server.py"]
-        if args.demo:         cmd.append("--demo")
-        if args.interface:    cmd += ["-i", args.interface]
-        if args.filter:       cmd += ["-f", args.filter]
-        if args.count:        cmd += ["-c", str(args.count)]
-        if args.timeout:      cmd += ["-t", str(args.timeout)]
-        if args.output:       cmd += ["-o", args.output]
-        cmd += ["--http-port", str(args.http_port)]
-        cmd += ["--ws-port",   str(args.ws_port)]
-        cmd += ["--threshold-syn",  str(args.threshold_syn)]
-        cmd += ["--threshold-port", str(args.threshold_port)]
-
-        Display.info(f"Dashboard → http://localhost:{args.http_port}/dashboard.html")
-        Display.info("Press Ctrl+C to stop.")
-        import threading, time as _t
-        def open_browser():
-            _t.sleep(1.5)
-            webbrowser.open(f"http://localhost:{args.http_port}/dashboard.html")
-        threading.Thread(target=open_browser, daemon=True).start()
-
-        try:
-            subprocess.run(cmd)
-        except KeyboardInterrupt:
-            Display.info("\nDashboard stopped.")
+        if args.output or args.timeout or args.count:
+            Display.error("--output, --timeout and --count don't work with --dashboard. Stop and save the "
+                          "capture on the page, or leave out --dashboard.")
+            sys.exit(1)
+        if args.filter and not args.interface:
+            Display.error("With --dashboard, --filter also needs --interface. You can also set a filter on the page.")
+            sys.exit(1)
+        run_dashboard(args)
         return
 
     # ── CLI mode ───────────────────────────────────────────────────────────
@@ -126,7 +106,7 @@ def main():
         Display.info("Running in DEMO mode — generating simulated packets…")
         from utils.demo import run_demo
         run_demo(analyzer, anomaly, crypto, reporter, logger, threat)
-        _print_summary(analyzer, anomaly, crypto, reporter, args, time.time(), threat)
+        _print_summary(analyzer, anomaly, crypto, reporter, args, time.time() - analyzer.duration, threat)
         return
 
     # Offline mode
@@ -134,15 +114,15 @@ def main():
         if not os.path.exists(args.offline):
             Display.error(f"File not found: {args.offline}")
             sys.exit(1)
+        if args.filter:
+            Display.error("--filter only works while capturing. To narrow down a file, open it with "
+                          "--dashboard and use the search there, or filter it in Wireshark first.")
+            sys.exit(1)
         Display.info(f"Analyzing pcap: {args.offline}")
         from core.sniffer import PacketSniffer
         sniffer = PacketSniffer(interface=None, bpf_filter=args.filter,
                                 packet_count=args.count, offline=args.offline)
     else:
-        if os.geteuid() != 0:
-            Display.warning("Live capture requires root. Try: sudo python3 main.py")
-            Display.info("Or use --demo / --dashboard --demo for demo mode.")
-            sys.exit(1)
         from core.sniffer import PacketSniffer
         sniffer = PacketSniffer(interface=args.interface, bpf_filter=args.filter,
                                 packet_count=args.count, output_file=args.output)
@@ -166,17 +146,58 @@ def main():
             threat.register(alert)
             Display.alert(alert)
             logger.log_alert(alert)
-        if args.timeout and (time.time() - start_time) >= args.timeout:
-            Display.info("Timeout reached — stopping capture.")
+        check_time()
+
+    def check_time():
+        if args.timeout and not args.offline and (time.time() - start_time) >= args.timeout:
             sniffer.stop()
 
+    from core.capture import CaptureError
+    from core.sniffer import CaptureUnavailable
     try:
-        sniffer.start(callback=on_packet)
+        sniffer.start(callback=on_packet, tick=check_time)
     except KeyboardInterrupt:
         Display.info("\nCapture interrupted by user.")
+    except (CaptureError, CaptureUnavailable) as e:
+        Display.error(str(e))
+        Display.info("To see NetScope without capturing: python main.py --dashboard --demo")
+        sys.exit(1)
 
     _print_summary(analyzer, anomaly, crypto, reporter, args, start_time, threat)
     logger.close()
+
+
+def run_dashboard(args):
+    """Serve the web app on this computer and open it in the browser."""
+    import threading
+    import webbrowser
+    from backend.app import make_server
+    from core.sniffer import CaptureUnavailable
+    try:
+        server = make_server("127.0.0.1", args.http_port, local=True,
+                             syn_threshold=args.threshold_syn, port_scan_threshold=args.threshold_port)
+    except OSError:
+        Display.error(f"Port {args.http_port} is already in use. Try: python main.py --dashboard --http-port 8090")
+        sys.exit(1)
+    page = ""
+    if args.demo:
+        server.hub.start_demo()
+        page = "#live"
+    elif args.interface:
+        try:
+            server.hub.start_capture(args.interface, args.filter, args.interface)
+            page = "#live"
+        except CaptureUnavailable as e:
+            Display.error(str(e))
+    url = f"http://localhost:{args.http_port}/{page}"
+    Display.info(f"NetScope is running at {url}")
+    Display.info("It is only reachable from this computer. Press Ctrl+C to stop.")
+    if not args.no_browser:
+        threading.Timer(0.6, webbrowser.open, [url]).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        Display.info("\nNetScope stopped.")
 
 
 def _print_summary(analyzer, anomaly, crypto, reporter, args, start_time, threat=None):

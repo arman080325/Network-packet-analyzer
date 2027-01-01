@@ -50,3 +50,6 @@ backend/.env
 *.swp
 .DS_Store
 Thumbs.db
+
+# The demo capture is part of the web app
+!webapp/samples/*.pcap

@@ -1,7 +1,7 @@
 {
-  "name": "NetScope — Live Network Threat Console",
+  "name": "NetScope",
   "short_name": "NetScope",
-  "description": "Real-time network packet analysis, anomaly detection and threat scoring console.",
+  "description": "See what happened on your network: a map, plain-English findings and packet-level proof.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#060911",

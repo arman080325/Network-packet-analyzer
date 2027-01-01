@@ -9,6 +9,7 @@ V2: richer layout with chart placeholders, conversation matrix,
 import json
 import os
 from datetime import datetime
+from html import escape          # names and messages come from network traffic
 
 
 class Reporter:
@@ -31,11 +32,11 @@ class Reporter:
             "crypto":       crypto,
             "threat":       threat,
         }
-        with open(json_path, "w") as f:
+        with open(json_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, default=str)
 
         html = self._build_html(summary, anomalies, crypto, elapsed, ts, threat)
-        with open(html_path, "w") as f:
+        with open(html_path, "w", encoding="utf-8") as f:
             f.write(html)
 
         return html_path
@@ -73,7 +74,7 @@ class Reporter:
                 f"<tr><td>{a.get('time','')}</td>"
                 f"<td><span style='color:{c};font-weight:700'>{sev}</span></td>"
                 f"<td style='color:{c}'>{a.get('type','')}</td>"
-                f"<td>{a.get('message','')}</td>"
+                f"<td>{escape(str(a.get('message','')))}</td>"
                 f"<td>{a.get('src','')}</td></tr>"
             )
 
@@ -102,7 +103,7 @@ class Reporter:
 
         # ── DNS queries ───────────────────────────────────────────────────
         dns_rows = "".join(
-            f"<tr><td>{d}</td><td>{c}</td></tr>"
+            f"<tr><td>{escape(str(d))}</td><td>{c}</td></tr>"
             for d, c in summary.get("top_dns_domains", [])[:15]
         )
 

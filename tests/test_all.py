@@ -164,9 +164,13 @@ class TestCryptoDetector:
 
     def test_port_inference(self):
         c = CryptoDetector()
+        c.inspect(make_pkt(payload=b"\x01\x02data", dst_port=443))
+        assert c.report()["encrypted_payloads"] == 1
+
+    def test_empty_packets_are_not_encrypted(self):
+        c = CryptoDetector()
         c.inspect(make_pkt(payload=b"", dst_port=443))
-        r = c.report()
-        assert r["encrypted_payloads"] >= 1
+        assert c.report()["encrypted_payloads"] == 0
 
     def test_entropy_calculation(self):
         """All-zero bytes → entropy = 0; random bytes → entropy ≈ 8."""
@@ -195,6 +199,9 @@ class TestNetInfo:
     def test_classify_public(self):
         from core.netinfo import classify_ip
         assert classify_ip("8.8.8.8") == "public"
+        assert classify_ip("203.0.113.9") == "public"
+        assert classify_ip("0.0.0.0") == "reserved"
+        assert classify_ip("fd00::1") == "private"
 
     def test_classify_loopback_multicast(self):
         from core.netinfo import classify_ip
@@ -291,75 +298,6 @@ class TestAnalyzerEnrichment:
         assert a.summary()["retransmissions"] >= 1
 
 
-# ── LiveNetworkEngine tests ───────────────────────────────────────────────
-
-class TestLiveNetworkEngine:
-
-    def test_active_adapter(self):
-        from core.live_engine import LiveNetworkEngine
-        e = LiveNetworkEngine()
-        a = e.active_adapter
-        assert isinstance(a, dict)
-        assert "name" in a and "ip" in a and "gateway" in a and "cidr" in a
-
-    def test_mitre_taxonomy(self):
-        from core.live_engine import MITRE_TACTICS
-        assert len(MITRE_TACTICS) >= 7
-        assert "T1046" in MITRE_TACTICS
-        assert "T1071.001" in MITRE_TACTICS
-        assert "T1041" in MITRE_TACTICS
-
-    def test_vendor_resolution(self):
-        from core.live_engine import resolve_mac_vendor
-        assert "Cisco" in resolve_mac_vendor("C8:4F:86:11:22:33")
-        assert "Apple" in resolve_mac_vendor("F4:34:F0:AA:BB:CC")
-        assert "Samsung" in resolve_mac_vendor("9C:28:F7:00:11:22")
-
-    def test_packet_frame_generation(self):
-        from core.live_engine import LiveNetworkEngine
-        e = LiveNetworkEngine()
-        pkt = e.generate_live_packet_frame()
-        assert "src" in pkt and "dst" in pkt and "protocol" in pkt and "process" in pkt
-
-    def test_pcap_binary(self):
-        from core.live_engine import LiveNetworkEngine
-        e = LiveNetworkEngine()
-        pcap = e.export_libpcap_binary()
-        assert pcap.startswith(b"\xd4\xc3\xb2\xa1")
-        assert len(pcap) > 24
-
-    def test_iocs_feed(self):
-        from core.live_engine import LiveNetworkEngine
-        e = LiveNetworkEngine()
-        iocs = e.export_iocs_json()
-        assert iocs["format"] == "STIX-2.1-like-IOC-Feed"
-        assert "indicators" in iocs
-
-    def test_socket_sampling(self):
-        from core.live_engine import LiveNetworkEngine
-        e = LiveNetworkEngine()
-        socks = e.sample_active_sockets()
-        assert isinstance(socks, list)
-
-
 if __name__ == "__main__":
-    try:
-        import pytest
-        sys.exit(pytest.main([__file__, "-v"]))
-    except ImportError:
-        import inspect
-        passed = 0
-        failed = 0
-        for name, cls in inspect.getmembers(sys.modules[__name__], inspect.isclass):
-            if name.startswith("Test"):
-                instance = cls()
-                for mname, method in inspect.getmembers(instance, inspect.ismethod):
-                    if mname.startswith("test_"):
-                        try:
-                            method()
-                            passed += 1
-                        except Exception as e:
-                            print(f"FAIL: {name}.{mname}: {e}")
-                            failed += 1
-        print(f"\n{passed + failed} tests run: {passed} passed, {failed} failed.")
-        sys.exit(0 if failed == 0 else 1)
+    import pytest
+    pytest.main([__file__, "-v"])

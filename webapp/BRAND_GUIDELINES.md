@@ -1,5 +1,9 @@
 # NetScope — Brand Identity Guidelines
 
+> **The logo has changed.** NetScope now uses the N of connected nodes (`NetScope_Short_Icon_*.png`),
+> and the PNG icons show it. The logo sections below and the SVG files describe the earlier hexagon
+> mark, which the web app no longer uses. The colours and typefaces still apply.
+
 ## 1. Logo concept
 
 **Core idea:** a hex "aperture" — an outer six-sided ring (the network
