@@ -1,205 +1,140 @@
 """
 core/sniffer.py
 ---------------
-Live capture and offline pcap reading using Scapy.
-Wraps scapy.sniff() with a clean callback interface.
+Live capture. Scapy opens the network card; decoding is done by core/dissect.py,
+which is the same code that reads saved captures and is much faster.
+
+Scapy is imported only when a live capture starts, so reading files never needs it.
 """
 
-import socket
+import sys
+import time
 from datetime import datetime
 
-from scapy.all import (
-    sniff, get_if_list, conf,
-    IP, IPv6, TCP, UDP, ICMP, ICMPv6EchoRequest,
-    ARP, DNS, Raw, Ether
-)
-from scapy.error import Scapy_Exception
+from core.capture import RawPacket, read_capture, write_pcap
+from core.dissect import dissect
+
+
+class CaptureUnavailable(RuntimeError):
+    """Live capture can't start. The message says what to do about it."""
+
+
+def _scapy():
+    try:
+        import logging
+        logging.getLogger("scapy").setLevel(logging.ERROR)
+        from scapy.config import conf
+        import scapy.arch                       # noqa: F401  (sets up capture sockets)
+        import scapy.layers.all                 # noqa: F401  (registers link types)
+    except ImportError:
+        raise CaptureUnavailable("Live capture needs Scapy. Install it with: pip install scapy")
+    if sys.platform == "win32" and not conf.use_pcap:
+        raise CaptureUnavailable("Live capture on Windows needs the free Npcap driver. Install it from "
+                                 "npcap.com, then start NetScope again.")
+    return conf
+
+
+def interfaces():
+    """Network connections that can be captured, the most useful first."""
+    conf = _scapy()
+    try:
+        from scapy.interfaces import get_working_ifaces
+        found = get_working_ifaces()
+    except Exception as e:
+        raise CaptureUnavailable(f"Couldn't list network connections: {e}")
+    default = getattr(conf.iface, "name", str(conf.iface))
+    rows = []
+    for i in found:
+        # 169.254.x.x is what a connection gives itself when nothing is plugged in
+        ip = i.ip if i.ip and i.ip != "0.0.0.0" and not i.ip.startswith("169.254.") else ""
+        rows.append({"id": i.network_name or i.name, "name": i.name, "detail": i.description or "", "ip": ip,
+                     "default": i.name == default, "loopback": "loopback" in (i.name + (i.description or "")).lower() or ip.startswith("127.")})
+    rows.sort(key=lambda r: (not r["default"], not r["ip"], r["loopback"], r["name"].lower()))
+    return rows
+
+
+def capture(interface=None, bpf_filter="", stop=lambda: False, ready=None):
+    """Yield RawPacket from a network card until stop() returns True.
+
+    Yields None about five times a second when nothing arrives, so the caller
+    can do timed work.
+    """
+    conf = _scapy()
+    iface = interface or conf.iface
+    try:
+        sock = conf.L2listen(iface=iface, filter=bpf_filter or None)
+    except PermissionError:
+        raise CaptureUnavailable("Your system doesn't allow this program to capture. "
+                                 + ("Run NetScope as administrator." if sys.platform == "win32" else "Start NetScope with sudo."))
+    except Exception as e:
+        text = str(e)
+        if bpf_filter and ("filter" in text.lower() or "syntax" in text.lower()):
+            raise CaptureUnavailable(f'The capture filter "{bpf_filter}" isn\'t valid. Example: tcp port 443')
+        raise CaptureUnavailable(f"Couldn't open this network connection: {text}")
+    if ready:
+        ready()
+    link = None
+    try:
+        while not stop():
+            if not sock.select([sock], 0.2):
+                yield None
+                continue
+            cls, data, ts = sock.recv_raw()
+            if not data:
+                time.sleep(0.005)
+                yield None
+                continue
+            if link is None:
+                link = conf.l2types.layer2num.get(cls, 1)
+            data = bytes(data)
+            yield RawPacket(float(ts or time.time()), data, 0, len(data), link)
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
 
 
 class PacketSniffer:
-    """
-    Captures packets live or reads from a .pcap file.
-    Parses each packet into a plain dict (PacketSummary) and
-    fires the user-supplied callback.
-    """
+    """Callback-style capture used by the command line."""
 
-    def __init__(
-        self,
-        interface=None,
-        bpf_filter="",
-        packet_count=0,
-        output_file=None,
-        offline=None
-    ):
-        self.interface   = interface or self._auto_interface()
-        self.bpf_filter  = bpf_filter
-        self.packet_count = packet_count
-        self.output_file = output_file
-        self.offline     = offline
-        self._stop       = False
-        self._packets    = []
+    def __init__(self, interface=None, bpf_filter="", packet_count=0, output_file=None, offline=None):
+        self.interface = interface or ("" if offline else "default connection")
+        self._iface = interface
+        self.bpf_filter, self.packet_count = bpf_filter, packet_count
+        self.output_file, self.offline = output_file, offline
+        self._stop = False
 
-    # ── Public API ─────────────────────────────────────────────────────────
-
-    def start(self, callback):
-        """Begin sniffing; call callback(summary_dict) for each packet."""
-        self._callback = callback
-        kwargs = dict(
-            prn=self._handle,
-            store=bool(self.output_file),
-            count=self.packet_count or 0,
-        )
+    def start(self, callback, tick=None):
+        """Call callback(pkt) for each packet, and tick() while it's quiet."""
         if self.offline:
-            kwargs["offline"] = self.offline
+            with open(self.offline, "rb") as f:
+                source = read_capture(f.read())
         else:
-            kwargs["iface"]   = self.interface
-            if self.bpf_filter:
-                kwargs["filter"] = self.bpf_filter
-
+            source = capture(self._iface, self.bpf_filter, lambda: self._stop)
+        saved, count, link = [], 0, 1
         try:
-            captured = sniff(**kwargs)
-            if self.output_file and captured:
-                from scapy.utils import wrpcap
-                wrpcap(self.output_file, captured)
-        except Scapy_Exception as e:
-            raise RuntimeError(f"Scapy error: {e}")
+            for raw in source:
+                if self._stop:
+                    break
+                if raw is None:
+                    if tick:
+                        tick()
+                    continue
+                count += 1
+                link = raw.linktype
+                pkt = dissect(raw.data, raw.linktype, raw.ts, raw.orig_len)
+                pkt["id"] = count
+                pkt["timestamp"] = datetime.fromtimestamp(max(0, min(raw.ts, 4e9))).strftime("%H:%M:%S.%f")[:-3]
+                if self.output_file:
+                    saved.append((raw.ts, raw.data))
+                callback(pkt)
+                if self.packet_count and count >= self.packet_count:
+                    break
+        finally:
+            if self.output_file and saved:
+                with open(self.output_file, "wb") as f:
+                    f.write(write_pcap(saved, link))
 
     def stop(self):
         self._stop = True
-
-    # ── Internal ───────────────────────────────────────────────────────────
-
-    def _handle(self, pkt):
-        if self._stop:
-            return
-        summary = self._parse(pkt)
-        if summary:
-            self._callback(summary)
-
-    def _parse(self, pkt):
-        """Convert a Scapy packet into a flat dict."""
-        s = {
-            "timestamp"  : datetime.now().strftime("%H:%M:%S.%f")[:-3],
-            "protocol"   : "UNKNOWN",
-            "src_ip"     : "",
-            "dst_ip"     : "",
-            "src_port"   : None,
-            "dst_port"   : None,
-            "length"     : len(pkt),
-            "flags"      : "",
-            "payload"    : b"",
-            "ttl"        : None,
-            "seq"        : None,
-            "info"       : "",
-            "layers"     : [],
-        }
-
-        # Layer 2
-        if pkt.haslayer(Ether):
-            s["src_mac"] = pkt[Ether].src
-            s["dst_mac"] = pkt[Ether].dst
-            s["layers"].append("Ethernet")
-
-        # Layer 3
-        if pkt.haslayer(IP):
-            s["src_ip"]   = pkt[IP].src
-            s["dst_ip"]   = pkt[IP].dst
-            s["ttl"]      = pkt[IP].ttl
-            s["layers"].append("IPv4")
-        elif pkt.haslayer(IPv6):
-            s["src_ip"]   = pkt[IPv6].src
-            s["dst_ip"]   = pkt[IPv6].dst
-            s["layers"].append("IPv6")
-
-        # ARP
-        if pkt.haslayer(ARP):
-            arp = pkt[ARP]
-            s["protocol"] = "ARP"
-            s["src_ip"]   = arp.psrc
-            s["dst_ip"]   = arp.pdst
-            s["info"]     = f"op={arp.op} (1=req,2=reply)"
-            s["layers"].append("ARP")
-            return s
-
-        # Layer 4
-        if pkt.haslayer(TCP):
-            tcp = pkt[TCP]
-            s["protocol"] = "TCP"
-            s["src_port"] = tcp.sport
-            s["dst_port"] = tcp.dport
-            s["flags"]    = self._tcp_flags(tcp.flags)
-            s["seq"]      = int(tcp.seq)
-            s["window"]   = int(tcp.window)
-            s["layers"].append("TCP")
-
-            # Application hints
-            if tcp.dport == 443 or tcp.sport == 443:
-                s["info"] = "HTTPS/TLS"
-            elif tcp.dport == 80 or tcp.sport == 80:
-                s["info"] = "HTTP"
-            elif tcp.dport == 22 or tcp.sport == 22:
-                s["info"] = "SSH"
-            elif tcp.dport == 21 or tcp.sport == 21:
-                s["info"] = "FTP"
-
-        elif pkt.haslayer(UDP):
-            udp = pkt[UDP]
-            s["protocol"] = "UDP"
-            s["src_port"] = udp.sport
-            s["dst_port"] = udp.dport
-            s["layers"].append("UDP")
-
-            if udp.dport == 53 or udp.sport == 53:
-                s["info"] = "DNS"
-                if pkt.haslayer(DNS):
-                    dns = pkt[DNS]
-                    if dns.qd:
-                        try:
-                            s["info"] = f"DNS query: {dns.qd.qname.decode()}"
-                        except Exception:
-                            pass
-            elif udp.dport == 67 or udp.dport == 68:
-                s["info"] = "DHCP"
-
-        elif pkt.haslayer(ICMP):
-            icmp = pkt[ICMP]
-            s["protocol"] = "ICMP"
-            s["layers"].append("ICMP")
-            type_map = {0: "Echo Reply", 3: "Dest Unreachable",
-                        8: "Echo Request", 11: "TTL Exceeded"}
-            s["info"] = type_map.get(icmp.type, f"type={icmp.type}")
-
-        elif pkt.haslayer(ICMPv6EchoRequest):
-            s["protocol"] = "ICMPv6"
-            s["layers"].append("ICMPv6")
-
-        # Raw payload
-        if pkt.haslayer(Raw):
-            s["payload"] = bytes(pkt[Raw].load)
-
-        return s
-
-    @staticmethod
-    def _tcp_flags(flags):
-        flag_map = {
-            "F": "FIN", "S": "SYN", "R": "RST",
-            "P": "PSH", "A": "ACK", "U": "URG",
-            "E": "ECE", "C": "CWR",
-        }
-        active = []
-        flags_str = str(flags)
-        for k, v in flag_map.items():
-            if k in flags_str:
-                active.append(v)
-        return "|".join(active) if active else str(flags)
-
-    @staticmethod
-    def _auto_interface():
-        try:
-            ifaces = get_if_list()
-            for iface in ifaces:
-                if iface not in ("lo", "any") and not iface.startswith("docker"):
-                    return iface
-            return conf.iface
-        except Exception:
-            return "eth0"

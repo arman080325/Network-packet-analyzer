@@ -164,9 +164,13 @@ class TestCryptoDetector:
 
     def test_port_inference(self):
         c = CryptoDetector()
+        c.inspect(make_pkt(payload=b"\x01\x02data", dst_port=443))
+        assert c.report()["encrypted_payloads"] == 1
+
+    def test_empty_packets_are_not_encrypted(self):
+        c = CryptoDetector()
         c.inspect(make_pkt(payload=b"", dst_port=443))
-        r = c.report()
-        assert r["encrypted_payloads"] >= 1
+        assert c.report()["encrypted_payloads"] == 0
 
     def test_entropy_calculation(self):
         """All-zero bytes → entropy = 0; random bytes → entropy ≈ 8."""
@@ -195,6 +199,9 @@ class TestNetInfo:
     def test_classify_public(self):
         from core.netinfo import classify_ip
         assert classify_ip("8.8.8.8") == "public"
+        assert classify_ip("203.0.113.9") == "public"
+        assert classify_ip("0.0.0.0") == "reserved"
+        assert classify_ip("fd00::1") == "private"
 
     def test_classify_loopback_multicast(self):
         from core.netinfo import classify_ip

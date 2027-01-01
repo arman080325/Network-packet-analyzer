@@ -16,6 +16,7 @@ first when triaging traffic.
 """
 
 import ipaddress
+from functools import lru_cache
 
 
 # ── Well-known service ports ────────────────────────────────────────────────
@@ -52,6 +53,11 @@ RISKY_PORTS = {
 }
 
 
+_PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")]
+_CGNAT = ipaddress.ip_network("100.64.0.0/10")
+
+
+@lru_cache(maxsize=65536)
 def classify_ip(addr: str) -> str:
     """Return a coarse classification of an IPv4/IPv6 address."""
     if not addr:
@@ -67,15 +73,15 @@ def classify_ip(addr: str) -> str:
         return "multicast"
     if ip.is_link_local:
         return "link-local"
-    if ip.version == 4:
-        # Carrier-grade NAT 100.64.0.0/10
-        if ipaddress.IPv4Address("100.64.0.0") <= ip <= ipaddress.IPv4Address("100.127.255.255"):
-            return "cgnat"
-        if str(ip) == "255.255.255.255":
-            return "broadcast"
-    if ip.is_private:
+    if addr == "255.255.255.255":
+        return "broadcast"
+    # Listed explicitly: Python's is_private also covers ranges that are not
+    # part of anyone's local network.
+    if any(ip.version == n.version and ip in n for n in _PRIVATE):
         return "private"
-    if ip.is_reserved or ip.is_unspecified:
+    if ip.version == 4 and ip in _CGNAT:
+        return "cgnat"
+    if ip.is_unspecified or (ip.version == 4 and ip.is_reserved):
         return "reserved"
     return "public"
 

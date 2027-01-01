@@ -31,11 +31,11 @@ class Reporter:
             "crypto":       crypto,
             "threat":       threat,
         }
-        with open(json_path, "w") as f:
+        with open(json_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, default=str)
 
         html = self._build_html(summary, anomalies, crypto, elapsed, ts, threat)
-        with open(html_path, "w") as f:
+        with open(html_path, "w", encoding="utf-8") as f:
             f.write(html)
 
         return html_path

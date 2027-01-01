@@ -8,8 +8,8 @@ services:
     startCommand: python app.py
     healthCheckPath: /health
     envVars:
-      - key: DEMO_PPS
-        value: "18"
+      - key: MAX_UPLOAD_MB
+        value: "25"
       - key: SYN_THRESHOLD
         value: "100"
       - key: PORT_SCAN_THRESHOLD
