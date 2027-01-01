@@ -1,6 +1,8 @@
 # NetScope design system
 
-The web app's styles are in `webapp/css/app.css`. Brand colours, logo and typefaces come from `webapp/BRAND_GUIDELINES.md`.
+The web app's styles are in `webapp/css/app.css`. Brand colours and typefaces come from `webapp/BRAND_GUIDELINES.md`.
+
+The logo is the N of connected nodes. `webapp/NetScope_Short_Icon_Dark_Mode.png` is the original; `logo-mark.png` (page header), the favicons, `apple-touch-icon-180.png` and `app-icon-512.png` are smaller copies of it. The name beside it is text in Chakra Petch.
 
 ## Principles
 
