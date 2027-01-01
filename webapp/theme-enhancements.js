@@ -101,11 +101,30 @@
     if (main && !main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
   }
 
+  // ── Spotlight Hover Effect ─────────────────────────────────
+  function initSpotlightHover() {
+    const panels = document.querySelectorAll(".panel");
+    panels.forEach(panel => {
+      panel.addEventListener("mousemove", (e) => {
+        const rect = panel.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const y = e.clientY - rect.top;
+        panel.style.setProperty("--mouse-x", `${x}px`);
+        panel.style.setProperty("--mouse-y", `${y}px`);
+      });
+      panel.addEventListener("mouseleave", () => {
+        panel.style.setProperty("--mouse-x", `-1000px`);
+        panel.style.setProperty("--mouse-y", `-1000px`);
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     initTheme();
     initTabKeyboardNav();
     initStreamRowKeyboard();
     initConnAnnouncer();
     initSkipLink();
+    initSpotlightHover();
   });
 })();

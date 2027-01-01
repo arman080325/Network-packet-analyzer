@@ -216,7 +216,7 @@ function guessDefaultWsUrl() {
     ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.lineTo(w, h); ctx.lineTo(0, h); ctx.closePath();
-    ctx.fillStyle = "rgba(49,242,160,.12)";
+    ctx.fillStyle = "rgba(0,240,255,.12)";
     ctx.fill();
   }
 
