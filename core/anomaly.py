@@ -101,6 +101,9 @@ class _Recent(OrderedDict):
     def ids(self):
         return [pid for _, pid in self.values()]
 
+    def since(self):
+        return next(iter(self.values()))[0]
+
 
 class AnomalyDetector:
 
@@ -117,6 +120,7 @@ class AnomalyDetector:
         self._alert_types = Counter()
         self._ids = 0
         self._now = 0.0
+        self._timed = True
 
         self._syns = _Table(deque)                      # (dst, port) -> (time, src, sport, id) in the last second
         self._half_open = _Table(dict)                  # (dst, port) -> {(src, sport): time}
@@ -142,7 +146,10 @@ class AnomalyDetector:
 
     def check(self, pkt: dict):
         self.total_checked += 1
-        ts = pkt.get("ts") or time.time()
+        ts = pkt.get("ts")
+        if ts is None:
+            ts = time.time()
+        self._timed = ts > 0            # some captures store no times, so nothing can be said about speed
         # Tolerate slightly shuffled packets, but follow real jumps in time
         self._now = max(self._now, ts) if abs(ts - self._now) < 5 else ts
         if pkt.get("malformed") or pkt.get("fragment"):
@@ -228,7 +235,7 @@ class AnomalyDetector:
         if len(half) > 20_000:
             half.pop(next(iter(half)))
         n = len(recent)
-        if n >= self.syn_threshold:
+        if n >= self.syn_threshold and self._timed:
             # Give real handshakes time to complete before judging a burst
             settled = now - recent[0][0] >= 0.3 or n >= 2 * self.syn_threshold
             if target in self._flooded or (settled and self._unfinished(recent, half) > 0.5):
@@ -236,9 +243,10 @@ class AnomalyDetector:
 
         # Scan: many ports of one device, unanswered
         ports = self._probes.touch((src, dst))
-        ports.put(dport, now, pid, SCAN_WINDOW)
-        if len(ports) >= self.port_scan_threshold:
-            self._scan(pkt, src, dst, ports)
+        if dport not in self._opened.get((src, dst), ()):       # going back to a port known to be open isn't scanning
+            ports.put(dport, now, pid, SCAN_WINDOW)
+            if len(ports) >= self.port_scan_threshold:
+                self._scan(pkt, src, dst, ports)
 
         # Sweep: one port on many devices, unanswered for at least a second
         hosts = self._sweeps.touch((src, dport))
@@ -247,8 +255,8 @@ class AnomalyDetector:
             waiting = [h for h, (t, _) in hosts.items() if now - t >= 1.0]
             if len(waiting) >= SWEEP_HOSTS:
                 self._find(("HOST SWEEP", src, dport), "HOST SWEEP", WARNING, HIGH if len(waiting) >= 50 else MEDIUM,
-                           f"{src} tried {_plural(len(hosts), 'device')} on port {self._port(dport)} without an answer",
-                           src, "", pkt, ids=hosts.ids(), devices=len(hosts), port=dport)
+                           f"{self._name(src)} tried {_plural(len(hosts), 'device')} on port {self._port(dport)} without an answer",
+                           src, "", pkt, ids=hosts.ids(), since=hosts.since(), devices=len(hosts), port=dport)
 
     @staticmethod
     def _unfinished(recent, half):
@@ -264,33 +272,34 @@ class AnomalyDetector:
         state["last"] = now
         (top, hits), total = state["sources"].most_common(1)[0], sum(state["sources"].values())
         single = hits / total > 0.5
-        who = top if single else f"{len(state['sources']):,} different addresses"
+        who = self._name(top) if single else f"{len(state['sources']):,} different addresses"
         self._find(("SYN FLOOD",) + target, "SYN FLOOD", CRITICAL, HIGH,
                    f"{who} opened up to {state['peak']:,} connections per second to {self._name(target[0])} "
                    f"on port {self._port(target[1])} and left them unfinished",
-                   top if single else "", target[0], pkt, ids=[r[3] for r in recent],
+                   top if single else "", target[0], pkt, ids=[r[3] for r in recent], since=recent[0][0],
                    peak_per_second=state["peak"], sources=len(state["sources"]), port=target[1])
 
     def _scan(self, pkt, src, dst, ports):
         opened = sorted(self._opened.get((src, dst), ()))
         n = len(ports) + len(opened)
         times = [t for t, _ in ports.values()]
-        text = f"{src} tried {n:,} ports on {self._name(dst)} in {span(max(times) - min(times))}"
+        text = f"{self._name(src)} tried {n:,} ports on {self._name(dst)} in {span(max(times) - min(times))}"
         if opened:
             text += f"; {_plural(len(opened), 'port')} answered ({', '.join(map(self._port, opened[:5]))})"
         sample = list(ports)[:12]
         self._find(("PORT SCAN", src, dst), "PORT SCAN", CRITICAL if n >= 100 or opened else WARNING,
                    HIGH if n >= self.port_scan_threshold * 1.5 else MEDIUM, text, src, dst, pkt,
-                   ids=ports.ids(), ports_tried=n, ports_open=opened[:50], sample=sample)
+                   ids=ports.ids(), since=ports.since(), ports_tried=n, ports_open=opened[:50], sample=sample)
 
     def _on_accept(self, pkt, server, port, client, cport):
         now, pid = self._now, pkt.get("id")
         probes = self._probes.get((client, server))
         if probes is not None and probes.pop(port, None):
             opened = self._opened.touch((client, server))
+            new = port not in opened
             opened.add(port)
-            if ("PORT SCAN", client, server) in self.findings:
-                self._scan(pkt, client, server, probes) if probes else None
+            if new and probes and ("PORT SCAN", client, server) in self.findings:
+                self._scan(pkt, client, server, probes)
         sweep = self._sweeps.get((client, port))
         if sweep is not None:
             sweep.pop(server, None)
@@ -300,9 +309,9 @@ class AnomalyDetector:
             tries.append((now, pid))
             while tries and now - tries[0][0] > 60:
                 tries.popleft()
-            if len(tries) >= 12:
+            if len(tries) >= 12 and self._timed:
                 failures = len(self._refusals.get((client, server, port), ()))
-                self._brute(pkt, client, server, port, len(tries), failures, [i for _, i in tries])
+                self._brute(pkt, client, server, port, len(tries), failures, tries)
 
     def _refused_login(self, pkt, p, server, port, client, now, pid):
         http = pkt.get("http")
@@ -313,18 +322,18 @@ class AnomalyDetector:
         while fails and now - fails[0][0] > 120:
             fails.popleft()
         if len(fails) >= (12 if http else 5):
-            self._brute(pkt, client, server, port, len(fails), len(fails), [i for _, i in fails])
+            self._brute(pkt, client, server, port, len(fails), len(fails), fails)
 
-    def _brute(self, pkt, client, server, port, tries, failures, ids):
+    def _brute(self, pkt, client, server, port, tries, failures, seen):
         name = LOGIN_PORTS.get(port) or service_name(port) or f"port {port}"
         key = ("BRUTE FORCE", client, server, port)
         old = self.findings.get(key)
         total = max(tries, old["facts"]["attempts"] + 1 if old else 0)
-        text = f"{client} made {total:,} {name} sign-in attempts on {self._name(server)}"
+        text = f"{self._name(client)} made {total:,} {name} sign-in attempts on {self._name(server)}"
         if failures:
             text += f"; the server refused at least {failures}"
         self._find(key, "BRUTE FORCE", CRITICAL if failures >= 5 and not is_internal(client) else WARNING,
-                   HIGH if failures >= 5 else MEDIUM, text, client, server, pkt, ids=ids,
+                   HIGH if failures >= 5 else MEDIUM, text, client, server, pkt, ids=[i for _, i in seen], since=seen[0][0],
                    attempts=total, refused=failures, service=name)
 
     def _stealth(self, kind, pkt, src, dst, dport, now, pid):
@@ -335,7 +344,7 @@ class AnomalyDetector:
             return
         targets = {d for d, _ in ports}
         self._find((kind, src), kind, WARNING if n >= 3 else INFO, HIGH if n >= 5 else MEDIUM if n >= 3 else LOW,
-                   f"{src} sent {_plural(n, 'impossible packet')} to "
+                   f"{self._name(src)} sent {_plural(n, 'impossible packet')} to "
                    f"{self._name(dst) if len(targets) == 1 else _plural(len(targets), 'device')}",
                    src, dst if len(targets) == 1 else "", pkt, ids=ports.ids(), probes=n)
 
@@ -350,7 +359,7 @@ class AnomalyDetector:
         if port in (23, 3389, 5900) and not public:
             return
         self._find(("SUSPICIOUS PORT", client, server, port), "SUSPICIOUS PORT", WARNING,
-                   MEDIUM if public else LOW, f"{client} connected to {self._name(server)} on port {port}: {label}",
+                   MEDIUM if public else LOW, f"{self._name(client)} connected to {self._name(server)} on port {port}: {label}",
                    "" if is_internal(server) and is_internal(client) else (server if is_internal(client) else client),
                    client if is_internal(client) else server, pkt, port=port, known_for=label)
 
@@ -374,7 +383,7 @@ class AnomalyDetector:
             kind = "web form"
         if not kind or classify_ip(src) == "loopback":
             return
-        text = f"{src} sent a password to {self._name(dst)} in readable text ({kind}{f', user {user}' if user else ''})"
+        text = f"{self._name(src)} sent a password to {self._name(dst)} in readable text ({kind}{f', user {user}' if user else ''})"
         self._find(("CREDENTIAL EXPOSURE", src, dst, dport), "CREDENTIAL EXPOSURE", CRITICAL, HIGH,
                    text, "", src, pkt, sent_to=dst, method=kind, user=user, password="•••••• (hidden)")
 
@@ -389,7 +398,7 @@ class AnomalyDetector:
             flow = pkt.get("flow")
             host = (flow and flow.http_host) or self._name(src)
             self._find(("EXECUTABLE DOWNLOAD", src, dst), "EXECUTABLE DOWNLOAD", WARNING, HIGH,
-                       f"{dst} downloaded a {kind} from {host} without encryption", src, dst, pkt, file_type=kind, host=host)
+                       f"{self._name(dst)} downloaded a {kind} from {host} without encryption", src, dst, pkt, file_type=kind, host=host)
 
     def _upload(self, pkt, src, dst):
         """Outbound volume to one outside address, far above what came back."""
@@ -404,7 +413,7 @@ class AnomalyDetector:
         if out and mb >= 5 and totals[0] > 10 * totals[1] and (totals[2] is None or mb >= totals[2] * 1.1):
             totals[2] = mb
             self._find(("LARGE UPLOAD",) + key, "LARGE UPLOAD", INFO, MEDIUM,
-                       f"{src} sent {mb:.1f} MB to {self._name(dst)} and received {totals[1] / 1e6:.1f} MB",
+                       f"{self._name(src)} sent {mb:.1f} MB to {self._name(dst)} and received {totals[1] / 1e6:.1f} MB",
                        "", src, pkt, sent_mb=round(mb, 1), sent_to=dst)
 
     # ── Check-ins ───────────────────────────────────────────────────────────
@@ -434,11 +443,11 @@ class AnomalyDetector:
         name = self.names.get(dst, "")
         one_connection = len(b["ports"]) == 1
         confidence = LOW if one_connection else (MEDIUM if name else HIGH)
-        text = f"{src} contacted {self._name(dst)} every {span(median)}, {len(times)} times in a row"
+        text = f"{self._name(src)} contacted {self._name(dst)} every {span(median)}, {len(times)} times in a row"
         if not name:
             text += ". No website name was ever looked up for this address"
         self._find(("C2 BEACONING", src, dst, dport), "C2 BEACONING", INFO if one_connection else WARNING,
-                   confidence, text, dst, src, pkt, ids=b["ids"], every_seconds=round(median, 1),
+                   confidence, text, dst, src, pkt, ids=b["ids"], since=times[0], every_seconds=round(median, 1),
                    variation=f"{jitter:.0%}", contacts=len(times), port=dport)
 
     # ── UDP and DNS ─────────────────────────────────────────────────────────
@@ -468,8 +477,8 @@ class AnomalyDetector:
                 odd = [d for d in missing if len(d.split(".")[0]) >= 10 and _entropy(d.split(".")[0]) >= 3.0]
                 if len(odd) >= 15:
                     self._find(("RANDOM DOMAINS", dst), "RANDOM DOMAINS", WARNING, HIGH if len(odd) >= 30 else MEDIUM,
-                               f"{dst} looked up {len(odd)} random-looking names that don't exist", "", dst, pkt,
-                               ids=missing.ids(), names=len(odd), examples=odd[:5])
+                               f"{self._name(dst)} looked up {len(odd)} random-looking names that don't exist", "", dst, pkt,
+                               ids=missing.ids(), since=missing.since(), names=len(odd), examples=odd[:5])
             return
         if name.endswith(_CODED_DNS_OK):
             return
@@ -484,7 +493,7 @@ class AnomalyDetector:
         hidden = sum(map(len, seen))
         self._find(("DNS TUNNELING", src, parent), "DNS TUNNELING", CRITICAL if n >= 10 else WARNING if n >= 4 else INFO,
                    HIGH if n >= 10 else MEDIUM if n >= 4 else LOW,
-                   f"{src} looked up {_plural(n, 'long coded name')} under {parent}"
+                   f"{self._name(src)} looked up {_plural(n, 'long coded name')} under {parent}"
                    + (f", enough to carry about {hidden:,} characters of data" if n >= 4 else ""),
                    "", src, pkt, ids=seen.ids(), domain=parent, lookups=n, example=name[:120])
 
@@ -498,15 +507,15 @@ class AnomalyDetector:
             pings.append((now, pid))
             while pings and now - pings[0][0] > 1.0:
                 pings.popleft()
-            if len(pings) >= self.icmp_threshold:
+            if len(pings) >= self.icmp_threshold and self._timed:
                 old = self.findings.get(("ICMP FLOOD", src, dst))
                 peak = max(len(pings), old["facts"]["peak_per_second"] if old else 0)
                 self._find(("ICMP FLOOD", src, dst), "ICMP FLOOD", WARNING, HIGH,
-                           f"{src} sent up to {peak:,} pings per second to {self._name(dst)}", src, dst, pkt,
-                           ids=[i for _, i in pings], peak_per_second=peak)
+                           f"{self._name(src)} sent up to {peak:,} pings per second to {self._name(dst)}", src, dst, pkt,
+                           ids=[i for _, i in pings], since=pings[0][0], peak_per_second=peak)
             if pkt.get("length", 0) > 1500:
                 self._find(("LARGE PACKET", src, dst), "LARGE PACKET", INFO, LOW,
-                           f"{src} sent pings of {pkt['length']:,} bytes to {self._name(dst)}", src, dst, pkt,
+                           f"{self._name(src)} sent pings of {pkt['length']:,} bytes to {self._name(dst)}", src, dst, pkt,
                            size=pkt["length"])
         elif kind == 3 and "port" in pkt.get("info", ""):
             inner = pkt.get("payload") or b""          # starts with the packet that was refused
@@ -520,8 +529,8 @@ class AnomalyDetector:
                 closed.put(port, now, pid, SCAN_WINDOW)
                 if len(closed) >= self.port_scan_threshold:
                     self._find(("UDP SCAN", dst, src), "UDP SCAN", WARNING, HIGH,
-                               f"{dst} tried {len(closed):,} closed UDP ports on {self._name(src)}", dst, src, pkt,
-                               ids=closed.ids(), ports_tried=len(closed))
+                               f"{self._name(dst)} tried {len(closed):,} closed UDP ports on {self._name(src)}", dst, src, pkt,
+                               ids=closed.ids(), since=closed.since(), ports_tried=len(closed))
 
     def _arp(self, pkt):
         ip, mac, now, pid = pkt.get("src_ip", ""), pkt.get("src_mac", ""), self._now, pkt.get("id")
@@ -542,7 +551,7 @@ class AnomalyDetector:
                 asks.put(pkt.get("dst_ip"), now, pid, 10)
                 if len(asks) >= 60:
                     self._find(("HOST SWEEP", mac, "arp"), "HOST SWEEP", INFO, MEDIUM,
-                               f"{ip} asked for {len(asks)} local addresses in {span(10)}", ip, "", pkt,
+                               f"{self._name(ip)} asked for {len(asks)} local addresses in {span(10)}", ip, "", pkt,
                                ids=asks.ids(), devices=len(asks))
             return
         # The newest claimant is the suspect; the address itself is the victim
@@ -557,7 +566,7 @@ class AnomalyDetector:
         attacker = owner if owner != ip else ""
         confidence = HIGH if switches >= 2 or attacker else MEDIUM if gap < 300 else LOW
         self._find(("ARP SPOOFING", ip), "ARP SPOOFING", WARNING if confidence == LOW else CRITICAL, confidence,
-                   f"{ip} was {others[0]}, then {newest}" + (f" (the device at {attacker})" if attacker else "")
+                   f"{ip} was {others[0]}, then {newest}" + (f", which belongs to {self._name(attacker)}," if attacker else "")
                    + " claimed the same address", attacker, ip, pkt,
                    claimed_by=list(claims), times_switched=switches)
 
@@ -573,8 +582,8 @@ class AnomalyDetector:
         seen = self._ttls.touch((src, dst))
         seen.put(ttl, self._now, pkt.get("id"), 60)
         self._find(("LOW TTL", src, dst), "LOW TTL", INFO, HIGH if len(seen) >= 3 else LOW,
-                   f"{src} traced the route to {self._name(dst)}" if len(seen) >= 3 else
-                   f"{src} sent a packet to {self._name(dst)} that expires after {_plural(ttl, 'hop')}",
+                   f"{self._name(src)} traced the route to {self._name(dst)}" if len(seen) >= 3 else
+                   f"{self._name(src)} sent a packet to {self._name(dst)} that expires after {_plural(ttl, 'hop')}",
                    "", src, pkt, ids=seen.ids())
 
     # ── Findings ────────────────────────────────────────────────────────────
@@ -588,7 +597,8 @@ class AnomalyDetector:
         name = service_name(port)
         return f"{port} ({name})" if name else str(port)
 
-    def _find(self, key, kind, severity, confidence, message, attacker, victim, pkt, ids=None, **facts):
+    def _find(self, key, kind, severity, confidence, message, attacker, victim, pkt, ids=None, since=None, **facts):
+        """Record or refresh a finding. `since` is when the pattern began, if that was before this packet."""
         ts, pid = pkt.get("ts") or self._now, pkt.get("id")
         f = self.findings.get(key)
         worse = False
@@ -608,6 +618,8 @@ class AnomalyDetector:
                 f["confidence"] = confidence
             f["message"], f["attacker"], f["victim"] = message, attacker, victim
             f["last"] = max(f["last"], ts)
+        if since is not None:
+            f["first"] = min(f["first"], since)
         f["count"] += 1
         f["facts"].update({k: v for k, v in facts.items() if v not in ("", None, [])})
         evidence = f["evidence"]

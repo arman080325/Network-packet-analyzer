@@ -167,7 +167,7 @@ class Engine:
                     self._router_macs[mac] += 1
                 elif not src.mac:                  # keep the first, so an impostor can't replace it
                     src.mac = mac
-            if pkt["ttl"]:
+            if pkt["ttl"] and pkt["protocol"] == "TCP":       # mDNS and others always use 255
                 src.ttl = max(src.ttl, pkt["ttl"])
         if dst and dst is not src:
             dst.packets += 1
@@ -352,7 +352,8 @@ class Engine:
         flows = sorted(self.analyzer.conversations, key=lambda f: -(f.bytes_c + f.bytes_s))[:MAX_FLOWS]
         return {
             "format": FORMAT, "live": self.live,
-            "source": dict(source or {}, link=LINK_NAMES.get(self.linktype, "") if self.linktype is not None else ""),
+            "source": dict(source or {}, link=LINK_NAMES.get(self.linktype, "") if self.linktype is not None else "",
+                           linktype=self.linktype),
             "summary": self.summary(), "verdict": self.verdict(),
             "protocols": sorted(([k, v[0], v[1]] for k, v in self.mix.items()), key=lambda r: -r[2]),
             "hosts": [self._public_host(h, scores.get(h.ip), gateways) for h in full],
@@ -394,10 +395,6 @@ class Engine:
         self._dirty_hosts, self._dirty_flows = {}, {}
         self.anomaly.changed.clear()
         return out
-
-
-class TooSlow(RuntimeError):
-    pass
 
 
 def analyze(data, source=None, max_packets=300_000, budget=60.0, **options):

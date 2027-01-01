@@ -44,11 +44,14 @@ sys.path.insert(0, str(ROOT))
 from core.capture import CaptureError, decompress                    # noqa: E402
 from core.dissect import layer_tree                                  # noqa: E402
 from core.engine import analyze                                      # noqa: E402
-from core.live import LiveHub                                        # noqa: E402
+from core.live import KEEP_BYTES, LiveHub                              # noqa: E402
 
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "25")) << 20
 MAX_VIEWERS = 40
 WEBAPP = ROOT / "webapp"
+CSP = ("default-src 'self'; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; "
+       "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+       "img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 _WS_MAGIC = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 _TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
           ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon",
@@ -74,6 +77,7 @@ class App(ThreadingHTTPServer):
         self.local, self.hub = local, hub
         self.slots = threading.BoundedSemaphore(2)
         self.slot_wait = 15.0
+        self.upload_time = 240.0        # so a few very slow uploads can't keep everyone else out
         self.started = time.time()
 
     def handle_error(self, request, client_address):
@@ -195,10 +199,12 @@ class Handler(BaseHTTPRequestHandler):
         if size < 0 or size > limit:
             self._drain(min(max(size, 0), 2 * limit))      # so the browser gets to read the answer
             raise Problem(413, too_big)
-        data = bytearray()
+        data, deadline = bytearray(), time.monotonic() + self.server.upload_time
         while len(data) < size:
+            if time.monotonic() > deadline:
+                raise Problem(408, "The upload took too long. Try a smaller capture or a faster connection.")
             try:
-                chunk = self.rfile.read(min(1 << 16, size - len(data)))
+                chunk = self.rfile.read1(min(1 << 16, size - len(data)))
             except (TimeoutError, OSError):
                 chunk = b""
             if not chunk:
@@ -274,7 +280,7 @@ class Handler(BaseHTTPRequestHandler):
         if WEBAPP not in target.parents or target.suffix not in _TYPES or not target.is_file():
             raise Problem(404, "There is nothing at this address.")
         self._reply(200, target.read_bytes(), _TYPES[target.suffix], {
-            "Cache-Control": "no-cache", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
+            "Content-Security-Policy": CSP, "Cache-Control": "no-cache", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"})
 
     def log_message(self, fmt, *args):
         pass                       # addresses of the people using NetScope are not written down
@@ -302,9 +308,9 @@ class Handler(BaseHTTPRequestHandler):
             with lock:
                 self.connection.sendall(head + data)
 
-        if not self.server.local and hub.mode == "idle":
-            hub.start_demo(only_while_watched=True)
-        viewer = hub.join(send)
+        viewer = hub.join(send)                 # first, so the feed can't stop for lack of viewers meanwhile
+        if not self.server.local:
+            hub.start_demo(only_while_watched=True, only_if_idle=True)
         threading.Thread(target=self._read_frames, args=(viewer, lock), daemon=True).start()
         try:
             viewer.run()
@@ -352,7 +358,8 @@ class Handler(BaseHTTPRequestHandler):
 # ── Starting ────────────────────────────────────────────────────────────────
 
 def make_server(host="127.0.0.1", port=8080, local=True, syn_threshold=100, port_scan_threshold=20):
-    return App((host, port), local, LiveHub(syn_threshold, port_scan_threshold))
+    return App((host, port), local, LiveHub(
+        syn_threshold, port_scan_threshold, keep_bytes=KEEP_BYTES if local else 0))
 
 
 def main():

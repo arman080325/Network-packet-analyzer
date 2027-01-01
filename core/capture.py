@@ -47,6 +47,10 @@ def decompress(data: bytes, limit: int) -> bytes:
         raise CaptureError("This .gz file is damaged and can't be opened.")
     if len(out) > limit:
         raise CaptureError(f"This file expands to more than {limit // (1 << 20)} MB.")
+    if not d.eof:
+        raise CaptureError("This .gz file is cut off. Copy or download it again, or unzip it first.")
+    if d.unused_data.strip(b"\0"):
+        raise CaptureError("This .gz file holds several files joined together. Unzip it first, then open the result.")
     return out
 
 

@@ -334,3 +334,54 @@ def test_live_changes_and_bounded_memory():
     assert len(e.rows) == 5000
     again = e.changes()
     assert again["rows"] == [] and again["findings"] == [] and again["hosts"] == []
+
+
+def test_findings_start_when_the_pattern_did():
+    """Not at the packet that made it certain."""
+    from utils.scenario import build_scenario
+    found = {f["type"]: f for f in analyze(build_scenario())["findings"]}
+    offset = 1.0                                     # the capture's first packet is one second into the story
+    assert abs(found["C2 BEACONING"]["first"] - (20 - offset)) < 2
+    assert abs(found["BRUTE FORCE"]["first"] - (160 - offset)) < 2
+    scan = found["PORT SCAN"]
+    assert abs(scan["first"] - (95 - offset)) < 1 and scan["last"] < 110      # sign-ins later aren't more scanning
+    assert found["DNS TUNNELING"]["message"].startswith("reception-pc.local (192.168.1.23)")
+
+
+def test_system_guess_ignores_discovery_traffic():
+    r = run([(0, udp(PC, 5353, "224.0.0.251", 5353, dns_answer("pc.local", PC, 0), 255))],
+            https_session(1, PC, 50000, "93.184.216.34", "a.example", ttl=128))
+    assert next(h for h in r["hosts"] if h["ip"] == PC)["os"] == "Windows"
+
+
+def test_time_zero_is_a_time():
+    session = https_session(0, PC, 50000, "93.184.216.34", "a.example")
+    assert 0 < analyze(write_pcap(session))["summary"]["duration"] < 5
+    # Without times nothing can be said about speed
+    knocks = [(0, tcp(f"192.168.1.{i % 200 + 2}", 4000 + i, NAS, 80, "S")) for i in range(400)]
+    assert "SYN FLOOD" not in {f["type"] for f in analyze(write_pcap(knocks))["findings"]}
+
+
+def test_saved_report_escapes_names_and_lists_conversations(tmp_path):
+    from core.analyzer import PacketAnalyzer
+    from core.anomaly import AnomalyDetector
+    from core.crypto_detector import CryptoDetector
+    from reports.reporter import Reporter
+    a, n, c = PacketAnalyzer(), AnomalyDetector(), CryptoDetector()
+    login = b"GET / HTTP/1.1\r\nAuthorization: Basic " + __import__("base64").b64encode(b"<script>x:pw") + b"\r\n\r\n"
+    for p in decode([(T0, udp(PC, 5000, "8.8.8.8", 53, dns_query("<img src=x>.example"))), (T0 + 1, tcp(PC, 5001, NAS, 80, "PA", login))]):
+        a.process(p); n.check(p); c.inspect(p)
+    html = open(Reporter(str(tmp_path)).generate(a.summary(), n.full_report(), c.report(), 1), encoding="utf-8").read()
+    assert "<img" not in html and "user <script>x" not in html and "user &lt;script&gt;x" in html
+    assert f"<td>{PC}</td><td>⇄</td><td>8.8.8.8</td>" in html
+
+
+@pytest.mark.parametrize("args", [["--offline", "x.pcap", "-f", "tcp"], ["--dashboard", "-o", "x.pcap"], ["--dashboard", "-t", "5"], ["--dashboard", "-f", "tcp"]])
+def test_options_that_would_do_nothing_are_refused(monkeypatch, tmp_path, args):
+    import main
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "x.pcap").write_bytes(write_pcap([(T0, icmp(PC, NAS))]))
+    monkeypatch.setattr("sys.argv", ["main.py", *args])
+    with pytest.raises(SystemExit) as stop:
+        main.main()
+    assert stop.value.code == 1

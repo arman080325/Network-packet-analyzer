@@ -3,9 +3,9 @@ services:
     name: netscope-backend
     runtime: python
     plan: free
-    rootDir: backend
-    buildCommand: pip install -r requirements.txt
-    startCommand: python app.py
+    # Runs from the repository root, because the server uses core/ and utils/ as well
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: python backend/app.py
     healthCheckPath: /health
     envVars:
       - key: MAX_UPLOAD_MB

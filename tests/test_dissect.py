@@ -150,3 +150,11 @@ def test_damaged_packets_never_raise():
         link = rng.choice([1, 1, 1, 0, 101, 113, 276, 999])
         dissect(raw, link)
         layer_tree(raw, link)
+
+
+def test_incomplete_or_joined_gzip_is_refused_not_half_read():
+    data = gzip.compress(b"first part" * 50)
+    for bad in (data[:-12], data + gzip.compress(b"second part")):
+        with pytest.raises(CaptureError):
+            decompress(bad, 10_000)
+    assert decompress(data + b"\0" * 16, 10_000) == b"first part" * 50      # padding is harmless

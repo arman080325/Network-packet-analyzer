@@ -47,7 +47,9 @@ class PacketAnalyzer:
         self._second_bytes = self._second_pkts = 0
 
     def process(self, pkt: dict):
-        ts = pkt.get("ts") or time.time()
+        ts = pkt.get("ts")
+        if ts is None:                              # 0 is a real time in some captures
+            ts = time.time()
         if self.first_ts is None:
             self.first_ts = self.last_ts = ts
         self.first_ts, self.last_ts = min(self.first_ts, ts), max(self.last_ts, ts)
@@ -142,7 +144,7 @@ class PacketAnalyzer:
         elapsed = max(self.duration, 1e-3)
         established, closed, total = self._states()
         per_second = list(self.throughput) + (
-            [{"t": self._second, "bytes": self._second_bytes, "pkts": self._second_pkts}] if self._second else [])
+            [{"t": self._second, "bytes": self._second_bytes, "pkts": self._second_pkts}] if self._second is not None else [])
         return {
             "total_packets": self.total_packets,
             "total_bytes": self.total_bytes,
@@ -155,7 +157,7 @@ class PacketAnalyzer:
             "top_dst_ips": self.dst_ip_counts.most_common(10),
             "top_ports": self.port_counts.most_common(10),
             "top_services": self.service_counts.most_common(10),
-            "top_conversations": [(f"{f['a']} ↔ {f['b']}", f["packets"]) for f in self.top_flows(8)],
+            "top_conversations": [((f["a"], f["b"]), f["packets"]) for f in self.top_flows(8)],
             "ipclass_counts": dict(self.ipclass_counts),
             "flag_distribution": dict(self.flag_counts),
             "dns_queries": list(self.dns_queries)[-20:],

@@ -47,7 +47,7 @@ Examples:
     parser.add_argument("-c", "--count",      type=int, default=0,
                         help="Packet count limit (0 = unlimited)")
     parser.add_argument("-f", "--filter",     default="",
-                        help='BPF filter (e.g. "tcp port 80")')
+                        help='BPF filter for live capture (e.g. "tcp port 80")')
     parser.add_argument("-t", "--timeout",    type=int, default=0,
                         help="Auto-stop after N seconds")
     parser.add_argument("-o", "--output",     default=None,
@@ -80,6 +80,13 @@ def main():
 
     # ── Dashboard mode — the web app, served from this computer ───────────
     if args.dashboard:
+        if args.output or args.timeout or args.count:
+            Display.error("--output, --timeout and --count don't work with --dashboard. Stop and save the "
+                          "capture on the page, or leave out --dashboard.")
+            sys.exit(1)
+        if args.filter and not args.interface:
+            Display.error("With --dashboard, --filter also needs --interface. You can also set a filter on the page.")
+            sys.exit(1)
         run_dashboard(args)
         return
 
@@ -106,6 +113,10 @@ def main():
     if args.offline:
         if not os.path.exists(args.offline):
             Display.error(f"File not found: {args.offline}")
+            sys.exit(1)
+        if args.filter:
+            Display.error("--filter only works while capturing. To narrow down a file, open it with "
+                          "--dashboard and use the search there, or filter it in Wireshark first.")
             sys.exit(1)
         Display.info(f"Analyzing pcap: {args.offline}")
         from core.sniffer import PacketSniffer

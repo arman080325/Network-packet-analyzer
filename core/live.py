@@ -68,7 +68,8 @@ class Viewer:
 
 
 class LiveHub:
-    def __init__(self, syn_threshold=100, port_scan_threshold=20):
+    def __init__(self, syn_threshold=100, port_scan_threshold=20, keep_bytes=KEEP_BYTES):
+        self.keep_bytes = keep_bytes
         self._options = {"syn_threshold": syn_threshold, "port_scan_threshold": port_scan_threshold}
         self._lock = threading.RLock()
         self._control = threading.Lock()
@@ -77,6 +78,7 @@ class LiveHub:
         self.mode = "idle"                 # idle | starting | capture | demo | stopped
         self.error = ""
         self.source = {}
+        self.session = int(time.time())    # which session viewers are looking at, different after a restart
         self._run = 0                      # increases with each session, so old threads can tell
         self._kept, self._kept_bytes, self._link = deque(), 0, 1
 
@@ -94,7 +96,7 @@ class LiveHub:
             self.viewers.discard(v)
 
     def status(self):
-        return {"mode": self.mode, "error": self.error, "source": self.source, "viewers": len(self.viewers)}
+        return {"mode": self.mode, "error": self.error, "source": self.source, "session": self.session, "viewers": len(self.viewers)}
 
     def full_message(self):
         with self._lock:
@@ -121,6 +123,7 @@ class LiveHub:
     def _begin(self, mode, source):
         with self._lock:
             self._run += 1
+            self.session += 1
             self.engine = Engine(live=True, **self._options)
             self.mode, self.source, self.error = mode, source, ""
             self._kept, self._kept_bytes = deque(), 0
@@ -128,10 +131,13 @@ class LiveHub:
         threading.Thread(target=self._ticker, args=(run,), daemon=True).start()
         return run
 
-    def start_demo(self, only_while_watched=False):
+    def start_demo(self, only_while_watched=False, only_if_idle=False):
         with self._control:
+            if only_if_idle and self.mode != "idle":       # someone else just started it
+                return
             run = self._begin("demo", {"kind": "demo", "name": "Simulated office network"})
         threading.Thread(target=self._demo_loop, args=(run, only_while_watched), daemon=True).start()
+        self._refresh_all()
 
     def start_capture(self, interface=None, bpf_filter="", label="", wait=6.0):
         """Start capturing. Raises CaptureUnavailable if it can't."""
@@ -170,9 +176,11 @@ class LiveHub:
                 return False
             self.engine.feed_raw(raw)
             self._link = raw.linktype
+            if not self.keep_bytes:
+                return True
             self._kept.append(raw)
             self._kept_bytes += len(raw.data)
-            while self._kept_bytes > KEEP_BYTES:
+            while self._kept_bytes > self.keep_bytes:
                 self._kept_bytes -= len(self._kept.popleft().data)
         return True
 

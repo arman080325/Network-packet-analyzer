@@ -5,6 +5,7 @@ import gzip
 import http.client
 import json
 import os
+import select
 import socket
 import struct
 import threading
@@ -248,3 +249,40 @@ def test_demo_tells_its_story_and_accuses_nobody_else():
     assert hosts["192.168.1.1"]["role"] == "gateway" and hosts[NAS]["role"] == "server"
     assert hosts[CAMERA]["name"] == "lobby-camera.local"
     assert "not-a-real-password" not in json.dumps(r)
+
+
+def test_very_slow_upload_is_cut_off(hosted):
+    hosted.upload_time = 0.3
+    s = socket.create_connection(("127.0.0.1", hosted.server_address[1]), timeout=5)
+    s.sendall(b"POST /api/analyze HTTP/1.1\r\nHost: x\r\nContent-Length: 5000\r\n\r\n")
+    answered = False
+    for _ in range(30):                         # keeps trickling until the server answers
+        answered = bool(select.select([s], [], [], 0.05)[0])
+        if answered:
+            break
+        s.sendall(b"x")
+    assert answered and b" 408 " in s.recv(200)
+    s.close()
+
+
+def test_first_viewers_share_one_simulated_session(hosted):
+    got = []
+    threads = [threading.Thread(target=lambda: got.append(Socket(hosted).next("full")["status"]["session"])) for _ in range(6)]
+    for t in threads: t.start()
+    for t in threads: t.join(10)
+    assert len(got) == 6 and len(set(got)) == 1
+
+
+def test_restarted_simulation_reaches_those_already_watching(local):
+    local.hub.start_demo()
+    w = Socket(local)
+    first = w.next("full")["status"]["session"]
+    local.hub.start_demo()
+    assert w.next("full")["status"]["session"] != first
+
+
+def test_sessions_differ_after_a_restart_and_hosted_keeps_no_packets(hosted):
+    assert hosted.hub.session > 1_000_000
+    hosted.hub.start_demo()
+    time.sleep(0.5)
+    assert hosted.hub.engine.analyzer.total_packets and not hosted.hub._kept
