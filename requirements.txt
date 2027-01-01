@@ -1,6 +1,7 @@
 # Opening saved captures, the demo and the web app need only Python 3.9+.
 
 scapy>=2.5.0          # live capture (on Windows, also install Npcap from npcap.com)
+psutil>=5.9; sys_platform != "win32"   # names the program behind a connection (Windows needs nothing extra)
 
 # Development
 pytest>=7.0.0         # run: python -m pytest tests/

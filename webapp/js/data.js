@@ -29,6 +29,7 @@ export class Capture {
     this.verdict = d.verdict;
     this.protocols = d.protocols;
     this.timeline = d.timeline;
+    this.programs = d.programs || [];
     for (const host of d.hosts) this.hosts.set(host.i, host);
     for (const [i, ip] of d.minor || []) {
       if (!this.hosts.has(i)) this.hosts.set(i, minorHost(i, ip));

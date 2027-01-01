@@ -43,6 +43,7 @@ WEIGHTS = {
     "RANDOM DOMAINS":      30,
     "EXECUTABLE DOWNLOAD": 22,
     "LARGE UPLOAD":         8,
+    "SCRIPT CONNECTION":    10,
     "WEAK TLS":             3,
     "LARGE PACKET":         5,
     "LOW TTL":              2,

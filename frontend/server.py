@@ -33,6 +33,10 @@ import argparse
 from collections import deque
 from datetime import datetime
 
+for _stream in (sys.stdout, sys.stderr):        # Windows consoles default to an encoding without symbols
+    if hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
+
 # Make the project root importable when run as `python3 frontend/server.py`
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 

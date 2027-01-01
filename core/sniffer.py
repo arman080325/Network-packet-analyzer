@@ -53,6 +53,23 @@ def interfaces():
     return rows
 
 
+def about(interface=None):
+    """Name, number and own addresses of a network card, as far as Scapy knows them."""
+    try:
+        conf = _scapy()
+        card = interface or conf.iface
+        if isinstance(card, str):
+            try:
+                card = conf.ifaces.dev_from_networkname(card)
+            except ValueError:
+                card = conf.ifaces.dev_from_name(card)
+        ips = {ip.split("%")[0] for group in getattr(card, "ips", {}).values() for ip in group if ip}
+        ips |= {card.ip} if card.ip else set()
+        return {"name": card.name, "index": card.index, "ips": ips - {"0.0.0.0"}, "mac": card.mac or ""}
+    except Exception:
+        return {"name": "", "index": None, "ips": set(), "mac": ""}
+
+
 def capture(interface=None, bpf_filter="", stop=lambda: False, ready=None):
     """Yield RawPacket from a network card until stop() returns True.
 

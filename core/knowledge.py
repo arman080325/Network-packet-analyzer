@@ -57,6 +57,12 @@ KNOWLEDGE = {
         "next": ["Compare the hardware addresses with the label on your router.",
                  "Disconnect the device you can't identify.",
                  "Avoid signing in to anything on this network until it is explained."]},
+    "SCRIPT CONNECTION": {
+        "title": "Script tool contacted the internet", "attack": "T1059",
+        "why": "Attackers often use tools that come with the system, because they are already there and look trustworthy.",
+        "harmless": "Administrators, developers and installers use these tools every day.",
+        "next": ["Ask whoever uses this computer whether they started a script or an update.",
+                 "Look up the outside address, and check what else this computer contacted at that time."]},
     "DNS TUNNELING": {
         "title": "Data hidden in name lookups", "attack": "T1071.004",
         "why": "Name lookups are rarely blocked, so malware smuggles data out inside long, random-looking names.",
@@ -118,6 +124,36 @@ KNOWLEDGE = {
         "harmless": "Often a network size (MTU) test.",
         "next": ["Look at what the pings contain."]},
 }
+
+# MITRE ATT&CK: number -> (name, the attacker's goal), as listed on attack.mitre.org
+TECHNIQUES = {
+    "T1016": ("System Network Configuration Discovery", "Discovery"),
+    "T1018": ("Remote System Discovery", "Discovery"),
+    "T1040": ("Network Sniffing", "Credential Access"),
+    "T1046": ("Network Service Discovery", "Discovery"),
+    "T1048": ("Exfiltration Over Alternative Protocol", "Exfiltration"),
+    "T1059": ("Command and Scripting Interpreter", "Execution"),
+    "T1071": ("Application Layer Protocol", "Command and Control"),
+    "T1071.004": ("Application Layer Protocol: DNS", "Command and Control"),
+    "T1095": ("Non-Application Layer Protocol", "Command and Control"),
+    "T1105": ("Ingress Tool Transfer", "Command and Control"),
+    "T1110": ("Brute Force", "Credential Access"),
+    "T1498.001": ("Direct Network Flood", "Impact"),
+    "T1499.001": ("OS Exhaustion Flood", "Impact"),
+    "T1557.002": ("ARP Cache Poisoning", "Credential Access"),
+    "T1568.002": ("Domain Generation Algorithms", "Command and Control"),
+    "T1571": ("Non-Standard Port", "Command and Control"),
+    "T1595": ("Active Scanning", "Reconnaissance"),
+}
+
+
+def technique(number):
+    """The ATT&CK technique as the page and reports show it, or None."""
+    if number not in TECHNIQUES:
+        return None
+    name, tactic = TECHNIQUES[number]
+    return {"id": number, "name": name, "tactic": tactic,
+            "url": f"https://attack.mitre.org/techniques/{number.replace('.', '/')}/"}
 
 
 def explain(kind: str) -> dict:

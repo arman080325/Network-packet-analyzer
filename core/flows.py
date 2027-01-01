@@ -23,7 +23,7 @@ class Flow:
     __slots__ = ("id", "rev", "proto", "client", "server", "cport", "sport", "start", "last",
                  "pkts_c", "pkts_s", "bytes_c", "bytes_s", "data_c", "data_s", "state", "app",
                  "host", "alpn", "ja3", "tls", "rtt", "retrans", "disorder", "_next", "_gaps",
-                 "_syn", "_hello", "http_host")
+                 "_syn", "_hello", "http_host", "program")
 
     def __init__(self, fid, proto, client, cport, server, sport, ts):
         self.id, self.rev, self.proto = fid, 0, proto
@@ -33,6 +33,7 @@ class Flow:
         self.state = "open"
         self.app = self.host = self.ja3 = self.tls = self.http_host = ""
         self.alpn = ()
+        self.program = ""                    # on this computer, known only while capturing live
         self.rtt = None
         self.retrans = self.disorder = 0
         self._next, self._gaps = [None, None], [[], []]

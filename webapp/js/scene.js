@@ -312,7 +312,7 @@ export class Scene {
       const i = n.ring === "in" ? n.spot : 4;
       const g = clamp(this.grow * 1.8 - Math.min(0.8, i * 0.05), 0, 1);
       n.top = n.tall * (1 - (1 - g) ** 3);
-      n.show = (this.focus ? (this.focus.has(n.id) ? 1 : 0.2) : n.host.first > this.time ? 0.16 : 1) * Math.min(1, g * 2);
+      n.show = (this.focus ? (this.focus.has(n.id) ? 1 : 0.2) : n.host.first > this.time ? 0.16 : n.host.quiet ? 0.5 : 1) * Math.min(1, g * 2);
       const at = this._at(n.x, 0, n.z);
       n.sx = at[0]; n.sy = at[1]; n.s = at[2]; n.depth = at[3];
       list.push(n);

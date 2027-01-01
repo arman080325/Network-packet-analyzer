@@ -105,6 +105,11 @@ class _Recent(OrderedDict):
         return next(iter(self.values()))[0]
 
 
+# System tools that run scripts. The first group seldom has a reason to go online.
+_SCRIPT_HOSTS = {"wscript.exe", "cscript.exe", "mshta.exe", "regsvr32.exe", "rundll32.exe"}
+_SHELLS = {"powershell.exe", "pwsh.exe", "cmd.exe", "pwsh", "bash", "sh", "zsh", "osascript"}
+
+
 class AnomalyDetector:
 
     def __init__(self, syn_threshold=100, port_scan_threshold=20, icmp_threshold=50):
@@ -112,6 +117,7 @@ class AnomalyDetector:
         self.port_scan_threshold = port_scan_threshold
         self.icmp_threshold = icmp_threshold
         self.names = {}                      # ip -> known website name, shared by the engine
+        self.mine = set()                    # this computer's own addresses, if known: public ones are inside too
         self.findings = OrderedDict()        # key -> finding
         self.changed = set()                 # ids of findings that changed since last asked
         self.total_checked = 0
@@ -332,7 +338,7 @@ class AnomalyDetector:
         text = f"{self._name(client)} made {total:,} {name} sign-in attempts on {self._name(server)}"
         if failures:
             text += f"; the server refused at least {failures}"
-        self._find(key, "BRUTE FORCE", CRITICAL if failures >= 5 and not is_internal(client) else WARNING,
+        self._find(key, "BRUTE FORCE", CRITICAL if failures >= 5 and not self._inside(client) else WARNING,
                    HIGH if failures >= 5 else MEDIUM, text, client, server, pkt, ids=[i for _, i in seen], since=seen[0][0],
                    attempts=total, refused=failures, service=name)
 
@@ -355,13 +361,23 @@ class AnomalyDetector:
         # High port numbers are also handed out as return addresses
         if not answered and (cport < 1024 or service_name(cport) or port >= 32768):
             return
-        public = not (is_internal(client) and is_internal(server))
+        public = not (self._inside(client) and self._inside(server))
         if port in (23, 3389, 5900) and not public:
             return
         self._find(("SUSPICIOUS PORT", client, server, port), "SUSPICIOUS PORT", WARNING,
                    MEDIUM if public else LOW, f"{self._name(client)} connected to {self._name(server)} on port {port}: {label}",
-                   "" if is_internal(server) and is_internal(client) else (server if is_internal(client) else client),
-                   client if is_internal(client) else server, pkt, port=port, known_for=label)
+                   "" if self._inside(server) and self._inside(client) else (server if self._inside(client) else client),
+                   client if self._inside(client) else server, pkt, port=port, known_for=label)
+
+    def program(self, name, flow, pid):
+        """A connection on this computer was traced to a program."""
+        tool = name.lower()
+        rare = tool in _SCRIPT_HOSTS
+        if (rare or tool in _SHELLS) and not self._inside(flow.server):
+            pkt = {"ts": flow.last, "id": pid}
+            self._find(("SCRIPT CONNECTION", tool, flow.server), "SCRIPT CONNECTION", WARNING if rare else INFO,
+                       MEDIUM if rare else LOW, f"{name} on this computer connected to {self._name(flow.server)}",
+                       "", flow.client, pkt, since=flow.start, program=name)
 
     def _secrets(self, pkt, p, src, dst, dport):
         kind = user = ""
@@ -402,8 +418,8 @@ class AnomalyDetector:
 
     def _upload(self, pkt, src, dst):
         """Outbound volume to one outside address, far above what came back."""
-        out = is_internal(src) and not is_internal(dst) and classify_ip(dst) == "public"
-        back = not out and is_internal(dst) and classify_ip(src) == "public"
+        out = self._inside(src) and not self._inside(dst) and self._outside(dst)
+        back = not out and self._inside(dst) and self._outside(src)
         if not out and not back:
             return
         key = (src, dst) if out else (dst, src)
@@ -419,7 +435,7 @@ class AnomalyDetector:
     # ── Check-ins ───────────────────────────────────────────────────────────
 
     def _beacon(self, pkt, src, sport, dst, dport, now, pid):
-        if dport in _NOT_BEACONS or not is_internal(src) or classify_ip(dst) != "public":
+        if dport in _NOT_BEACONS or not self._inside(src) or not self._outside(dst):
             return
         flow = pkt.get("flow")
         if flow is not None and not pkt.get("from_client"):
@@ -587,6 +603,12 @@ class AnomalyDetector:
                    "", src, pkt, ids=seen.ids())
 
     # ── Findings ────────────────────────────────────────────────────────────
+
+    def _inside(self, ip):
+        return ip in self.mine or is_internal(ip)
+
+    def _outside(self, ip):
+        return ip not in self.mine and classify_ip(ip) == "public"
 
     def _name(self, ip):
         name = self.names.get(ip)

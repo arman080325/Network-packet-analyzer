@@ -7,7 +7,7 @@ import { Scene } from "./scene.js";
 import { renderStart, helpDialog, liveDialog } from "./start.js";
 import { Timeline } from "./timeline.js";
 import { saveReport } from "./report.js";
-import { $, LEVEL, ROLE, bytes, calm, clock, fill, h, icon, num, plural, shortSpan, small, toast } from "./ui.js";
+import { $, LEVEL, bytes, calm, clock, fill, h, icon, num, plural, roleOf, shortSpan, small, toast } from "./ui.js";
 
 const VIEWS = [["findings", "Findings"], ["map", "Map"], ["packets", "Packets"], ["talks", "Conversations"], ["devices", "Devices"]];
 
@@ -49,7 +49,7 @@ function mapTip(host, x, y) {
   const tip = $("#tip");
   if (!host || !state.cap) return void (tip.hidden = true);
   fill(tip, h("b", {}, host.name || host.ip), host.name ? h("span", { class: "data" }, host.ip) : null,
-    h("span", {}, `${ROLE[host.role]}, ${LEVEL[host.level].word.toLowerCase()}`), host.minor ? null : h("span", {}, `Sent ${bytes(host.sent)}, received ${bytes(host.received)}`));
+    h("span", {}, `${roleOf(host)}, ${LEVEL[host.level].word.toLowerCase()}`), host.minor || host.quiet ? null : h("span", {}, `Sent ${bytes(host.sent)}, received ${bytes(host.received)}`));
   tip.hidden = false;
   const box = $("#map").getBoundingClientRect();
   tip.style.left = `${Math.min(innerWidth - tip.offsetWidth - 8, box.left + x + 16)}px`;

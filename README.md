@@ -1,10 +1,33 @@
-# NetScope: network packet analyzer
+<div align="center">
 
-NetScope shows what happened on a network and explains it in plain language. Open a capture from Wireshark or tcpdump, explore the built-in demo, or watch your own computer's traffic live.
+# 🛡️ NetScope
+
+### Network packet analyzer
+
+**See the traffic. Understand the protocol. Spot suspicious behaviour.**
+
+Open a capture from Wireshark or tcpdump, explore the built-in demo, or watch your own computer's traffic live. NetScope shows what happened and explains it in plain language.
+
+<br/>
+
+[![Python](https://img.shields.io/badge/Python-3.9%2B-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Scapy](https://img.shields.io/badge/Packet_Capture-Scapy-2E8B57?style=for-the-badge)](https://scapy.net/)
+[![WebSocket](https://img.shields.io/badge/Streaming-WebSocket-6C63FF?style=for-the-badge)](https://developer.mozilla.org/en-US/docs/Web/API/WebSockets_API)
+[![Render](https://img.shields.io/badge/Backend-Render-46E3B7?style=for-the-badge&logo=render&logoColor=111)](https://render.com/)
+[![Vercel](https://img.shields.io/badge/Frontend-Vercel-000000?style=for-the-badge&logo=vercel&logoColor=white)](https://vercel.com/)
+[![License](https://img.shields.io/badge/License-MIT-blue?style=for-the-badge)](LICENSE)
+
+<br/>
+
+**[Repository](https://github.com/arman080325/Network-packet-analyzer)**
+&nbsp; • &nbsp;
+**[Usage Guide](Usage.md)**
+&nbsp; • &nbsp;
+**[Report an Issue](https://github.com/arman080325/Network-packet-analyzer/issues)**
+
+</div>
 
 ![NetScope showing a port scan on the map, with an explanation beside it](docs/netscope.jpg)
-
-Author: **Arman Ahemad Khan**, [github.com/arman080325](https://github.com/arman080325)
 
 ## What you can do
 
@@ -13,6 +36,9 @@ Author: **Arman Ahemad Khan**, [github.com/arman080325](https://github.com/arman
 - **Watch live traffic.** Run NetScope on your own computer to see its traffic as it happens. The website itself can only show a simulated network.
 - **See it on a 3D map.** Devices stand on your network, the internet surrounds it, and packets travel between them. There is a flat view for small screens.
 - **Understand each finding.** What happened, how sure NetScope is, why it matters, what to do and when it is harmless, with the packets that prove it.
+- **Match findings to MITRE ATT&CK.** Findings link to the matching technique, and the overview groups them by the attacker's goal.
+- **See which program is talking.** While you watch your own computer live, each conversation names its program when Windows, macOS or Linux can tell. Nothing is guessed.
+- **Notice quiet devices.** Live capture also lists devices your computer has met on the network that send nothing, with the maker of their network card. It reads a list your system already keeps and scans nothing.
 - **Look closer.** Search packets, conversations and devices, and open any packet down to its bytes.
 - **Save a report** to share or keep.
 
@@ -33,9 +59,9 @@ pip install -r requirements.txt
 ```
 
 - **Windows:** install [Npcap](https://npcap.com).
-- **macOS and Linux:** start NetScope with `sudo`.
+- **macOS and Linux:** start NetScope with `sudo`. Program names use `psutil`, which the same command installs.
 
-Only capture traffic on networks you own or have permission to monitor. [Usage.md](Usage.md) has step-by-step instructions and help with problems.
+[Usage.md](Usage.md) has step-by-step instructions and help with problems.
 
 ## What it detects
 
@@ -54,6 +80,7 @@ Only capture traffic on networks you own or have permission to monitor. [Usage.m
 | Regular check-ins | Contact with an outside address at very even intervals |
 | Program downloads | A program fetched without encryption |
 | Risky ports | Connections to ports that are common for backdoors |
+| Script tools going online | While watching live: tools such as `mshta.exe` or PowerShell contact the internet |
 | Smaller notes | Outdated encryption, large uploads, unusually large packets, low time-to-live |
 
 Each finding has a severity and a confidence. Devices are then marked as a likely attacker, suspicious, affected or clean. A device that is attacked counts as affected, not as an attacker.
@@ -117,20 +144,50 @@ core/
   engine.py          Runs an analysis and prepares the result
   live.py            Live and simulated sessions
   sniffer.py         Live capture with Scapy
+  programs.py        Names the program behind a connection on this computer
+  devices.py         Quiet devices and makers of network cards
+  knowledge.py       Explanations and ATT&CK techniques
 webapp/              The page: plain JavaScript modules, no build step
 reports/reporter.py  Command-line reports
 tools/build_demo.py  Rebuilds the demo capture
 tests/               Automated tests
 ```
 
-`frontend/server.py` and `dashboard.html` are the original dashboard. They still work on their own, but the web app replaces them.
+`frontend/server.py` and `dashboard.html` are the original dashboard. They still work on their own, but the web app replaces them. `Design Complete NetScope Platform/` holds a separate React design and isn't used by the web app.
 
 Run the tests with `python -m pytest tests/`, or run the files side by side with `sh tests/run_parallel.sh`.
 
+## Responsible use
+
+NetScope is intended for learning, defensive analysis, and authorized network troubleshooting.
+
+- Capture traffic only on networks and devices you own or are explicitly authorized to monitor.
+- Packet captures may contain sensitive information. Store and share them carefully.
+- Detection rules are heuristic and can produce false positives or miss threats.
+- Do not treat a dashboard alert as proof of compromise without further investigation.
+
+## Author
+
+<div align="center">
+
+**Arman Ahemad Khan**
+
+Computer Science & Engineering · Network Security · Software Development
+
+[![GitHub](https://img.shields.io/badge/GitHub-arman080325-181717?style=for-the-badge&logo=github)](https://github.com/arman080325)
+
+</div>
+
 ## License
 
-MIT License — free to use, fork, and learn from.
+This project is distributed under the MIT License. See the [LICENSE](LICENSE) file for details.
 
 ---
 
-*Made with care by Arman Ahemad Khan — armankhan082020@gmail.com*
+<div align="center">
+
+**NetScope — Turn network packets into actionable visibility.**
+
+<sub>Built with curiosity and care by Arman Ahemad Khan.</sub>
+
+</div>

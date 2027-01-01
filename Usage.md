@@ -42,6 +42,11 @@ pip install -r requirements.txt
 
 Open the web app, choose **Watch live traffic**, pick your network and press **Start watching**. Going back to the start page or opening a file stops the capture.
 
+Two things appear only in a live capture of your own computer:
+
+- **Programs.** Conversations show the program they belong to, such as `chrome.exe`, and **Programs on this PC** lists the busiest. A very short connection can stay without a name.
+- **Quiet devices.** Devices your computer has met on the network that send nothing. Find them under Devices with **Quiet**.
+
 Only capture on networks you own or have permission to monitor.
 
 ## Find things
@@ -55,6 +60,8 @@ Search in Packets, Conversations or Devices. Plain words work everywhere, and Pa
 | `app:dns` | One kind of traffic |
 | `flag:syn` | Packets with a TCP flag |
 | `-app:tls` | Everything except this |
+
+In Conversations you can also search for a program, such as `chrome`.
 
 ## Use the terminal
 

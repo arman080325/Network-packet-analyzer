@@ -18,6 +18,7 @@ from core.engine import Engine
 
 TICK = 0.5
 MAX_BACKLOG = 6
+NEIGHBOURS_EVERY = 30.0
 KEEP_BYTES = 64 << 20          # raw packets kept for "Save capture"
 
 
@@ -157,6 +158,7 @@ class LiveHub:
                 raise CaptureUnavailable(problem[0])
             with self._lock:
                 self.mode = "capture"
+            threading.Thread(target=self._system_loop, args=(run, interface), daemon=True).start()
         self._refresh_all()
 
     def stop(self):
@@ -183,6 +185,31 @@ class LiveHub:
             while self._kept_bytes > self.keep_bytes:
                 self._kept_bytes -= len(self._kept.popleft().data)
         return True
+
+    def _system_loop(self, run, interface):
+        """Add what only this computer knows: its programs and the devices it has met."""
+        from core.devices import neighbours
+        from core.programs import Watcher
+        from core.sniffer import about
+        card = about(interface)
+        watcher = Watcher().start() if card["ips"] else None
+        with self._lock:
+            if run == self._run and self.engine:
+                self.engine.know_me(card["ips"], [card["mac"]])
+                self.engine.watcher = watcher if watcher and watcher.works else None
+        try:
+            while run == self._run:
+                found = neighbours(card["name"], card["index"]) if card["index"] is not None or card["name"] else []
+                with self._lock:
+                    if run != self._run or not self.engine:
+                        return
+                    self.engine.add_neighbours([d for d in found if d[0] not in card["ips"]])
+                until = time.monotonic() + NEIGHBOURS_EVERY
+                while run == self._run and time.monotonic() < until:
+                    time.sleep(0.5)
+        finally:
+            if watcher:
+                watcher.stop()
 
     def _capture_loop(self, run, interface, bpf_filter, ready, problem):
         from core.sniffer import CaptureUnavailable, capture

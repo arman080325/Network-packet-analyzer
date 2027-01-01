@@ -61,6 +61,8 @@ export const LEVEL = {
   affected: { word: "Affected", cls: "affected", icon: "target" },
   clean: { word: "No problems seen", cls: "clean", icon: "ok" },
 };
+/** What a device is to the network. */
+export const roleOf = (x) => (x.me ? "This PC" : x.quiet ? "Quiet device" : ROLE[x.role]);
 export const CONFIDENCE = { high: "High confidence", medium: "Medium confidence", low: "Low confidence" };
 export const ROLE = { gateway: "Router", server: "Server", device: "Device", internet: "On the internet", group: "Group address" };
 

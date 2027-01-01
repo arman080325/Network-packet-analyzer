@@ -29,11 +29,12 @@ export class Table {
   }
 
   _columns() {
-    const narrow = small() || (this.body.clientWidth > 0 && this.body.clientWidth < 600);
-    if (this.columns && narrow === this.narrow) return;
+    const narrow = small() || (this.body.clientWidth > 0 && this.body.clientWidth < 760);
+    const shown = this.all.filter((c) => (!narrow || c.narrow !== false) && (!c.when || c.when()));
+    if (this.columns && narrow === this.narrow && shown.length === this.columns.length) return;
     this.narrow = narrow;
     this.rowHeight = narrow ? 44 : 32;
-    this.columns = this.all.filter((c) => !narrow || c.narrow !== false);
+    this.columns = shown;
     this.table.style.setProperty("--cols", this.columns.map((c) => c.width).join(" "));
     this.table.style.setProperty("--row", this.rowHeight + "px");
     this._head();
@@ -58,6 +59,7 @@ export class Table {
 
   /** Show these items. `keep` leaves the scroll position alone. */
   show(items, keep = false) {
+    this._columns();
     const pinned = this.body.scrollTop + this.body.clientHeight > this.body.scrollHeight - 40;
     this.source = items;
     if (this.sortBy) {

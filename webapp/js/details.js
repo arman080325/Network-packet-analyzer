@@ -1,7 +1,7 @@
 // The panel on the right: everything about one finding, device, conversation or packet.
 import { C, shortName } from "./data.js";
 import { dissect } from "./api.js";
-import { CONFIDENCE, LEVEL, ROLE, SEVERITY, bytes, calm, clock, fill, h, icon, num, plural, portName, small, span, wallClock } from "./ui.js";
+import { CONFIDENCE, LEVEL, SEVERITY, bytes, calm, clock, fill, h, icon, num, plural, portName, roleOf, small, span, wallClock } from "./ui.js";
 
 export function renderDetails(root, ctx) {
   const { cap, selection } = ctx;
@@ -37,6 +37,7 @@ function finding(cap, id, ctx) {
   const f = cap.finding(id);
   if (!f) return null;
   const s = SEVERITY[f.severity], proof = f.evidence.map((e) => cap.row(e)).filter(Boolean);
+  const programs = [...new Set(proof.map((r) => cap.flows.get(r[C.flow])?.program).filter(Boolean))].slice(0, 4);
   return [
     ctx.tour ? h("p", { class: "step" }, `Step ${ctx.tour.at + 1} of ${ctx.tour.ids.length}, in the order it happened`) : null,
     h("p", { class: "badge" }, icon(s.icon, s.cls), `${s.word}, ${CONFIDENCE[f.confidence].toLowerCase()}`),
@@ -45,6 +46,7 @@ function finding(cap, id, ctx) {
     f.attacker || f.victim ? h("div", { class: "sides" },
       f.attacker ? h("div", {}, h("span", { class: "soft" }, "Coming from"), hostButton(ctx, f.attacker)) : null,
       f.victim ? h("div", {}, h("span", { class: "soft" }, f.attacker ? "Aimed at" : "Device involved"), hostButton(ctx, f.victim)) : null) : null,
+    programs.length ? h("p", {}, `Program on this PC: ${programs.join(", ")}`) : null,
     h("div", { class: "row" }, ctx.live ? null : h("button", { type: "button", onclick: () => ctx.replay(f) }, icon("play"), calm() ? "Show it on the map" : "Replay it on the map"),
       h("span", { class: "soft" }, f.last - f.first < 1 ? `at ${clock(f.first)}` : `${clock(f.first)} to ${clock(f.last)}`)),
     section("Why it matters", h("p", {}, f.why)),
@@ -52,7 +54,7 @@ function finding(cap, id, ctx) {
     section("When it's harmless", h("p", {}, f.harmless)),
     proof.length ? section("The packets that show it", h("div", { class: "lines" }, proof.slice(0, 6).map((r) => packetLine(ctx, r))),
       proof.length > 6 ? h("button", { type: "button", class: "quiet", onclick: () => ctx.search("packets", `finding:${f.id}`) }, `Show all ${proof.length} in the packet list`) : null) : null,
-    /^T\d{4}/.test(f.attack || "") ? h("p", { class: "soft" }, "Known as ", h("a", { href: `https://attack.mitre.org/techniques/${f.attack.replace(".", "/")}/`, target: "_blank", rel: "noreferrer" }, `technique ${f.attack}`), " in the MITRE ATT&CK catalogue.") : null,
+    f.attack ? section("In the MITRE ATT&CK catalogue", h("p", {}, h("a", { href: f.attack.url, target: "_blank", rel: "noreferrer" }, f.attack.name), ` (${f.attack.id}). Attackers use it for: ${f.attack.tactic.toLowerCase()}.`)) : null,
     ctx.tour ? h("div", { class: "row tour" },
       h("button", { type: "button", disabled: ctx.tour.at === 0, onclick: () => ctx.step(-1) }, "Previous"),
       h("button", { type: "button", class: "primary", onclick: () => ctx.step(1) }, ctx.tour.at + 1 < ctx.tour.ids.length ? "Next problem" : "Finish")) : null,
@@ -75,11 +77,12 @@ function host(cap, id, ctx) {
     h("p", { class: "badge" }, icon(level.icon, level.cls), level.word),
     h("h2", {}, shortName(x)),
     x.minor ? h("p", { class: "lead" }, "This address appears only briefly, so NetScope keeps no totals for it.") : facts([
-      ["Address", h("span", { class: "data" }, x.ip)], ["Role", ROLE[x.role]], ["Full name", x.name && x.name !== shortName(x) ? x.name : ""],
+      ["Address", h("span", { class: "data" }, x.ip)], ["Role", roleOf(x)], ["Full name", x.name && x.name !== shortName(x) ? x.name : ""],
       ["Also known as", x.names.filter((n) => n !== x.name).slice(0, 4).join(", ")],
-      ["Sent", bytes(x.sent)], ["Received", bytes(x.received)], ["Seen", `${clock(x.first)} to ${clock(x.last)}`],
-      ["Offers", x.serves.map(portName).join(", ")], ["Hardware address", x.mac ? h("span", { class: "data" }, x.mac) : ""],
+      ["Sent", bytes(x.sent)], ["Received", bytes(x.received)], ["Seen", x.quiet ? "" : `${clock(x.first)} to ${clock(x.last)}`],
+      ["Offers", x.serves.map(portName).join(", ")], ["Hardware address", x.mac ? h("span", { class: "data" }, x.mac) : ""], ["Made by", x.maker],
       ["Likely system", x.os ? `${x.os} (a guess from its packets)` : ""]]),
+    x.quiet ? h("p", {}, "This PC has met this device on the network before, but the device has sent nothing during this session. It may also have left.") :
     h("div", { class: "row" }, h("button", { type: "button", onclick: () => ctx.search("packets", `ip:${x.ip}`) }, "Show its packets"),
       h("button", { type: "button", onclick: () => ctx.search("talks", `ip:${x.ip}`) }, "Show its conversations")),
     found.length ? section("Findings", h("div", { class: "lines" }, found.map((f) => h("button", { type: "button", class: "line", onclick: () => ctx.open("finding", f.id) },
@@ -104,7 +107,7 @@ function flow(cap, id, ctx) {
     h("h2", {}, f.host || `${f.app || f.proto} conversation`),
     h("div", { class: "sides" }, h("div", {}, h("span", { class: "soft" }, "Started by"), hostButton(ctx, "", f.a)),
       h("div", {}, h("span", { class: "soft" }, "Answered by"), hostButton(ctx, "", f.b))),
-    facts([["Service", `${f.app || f.proto}${f.sport ? `, port ${portName(f.sport)}` : ""}`], ["Result", stateWord(f)],
+    facts([["Service", `${f.app || f.proto}${f.sport ? `, port ${portName(f.sport)}` : ""}`], ["Program", f.program], ["Result", stateWord(f)],
       ["Time", `${clock(f.start, 1)}, lasting ${span(f.last - f.start)}`], ["Sent", `${bytes(f.ba)} in ${plural(f.pa, "packet")}`],
       ["Received", `${bytes(f.bb)} in ${plural(f.pb, "packet")}`], ["Response time", f.rtt ? `${f.rtt} ms` : ""],
       ["Sent again", f.resent ? plural(f.resent, "packet") : ""], ["Encryption", f.tls], ["Client fingerprint (JA3)", f.ja3 ? h("span", { class: "data" }, f.ja3) : ""]]),

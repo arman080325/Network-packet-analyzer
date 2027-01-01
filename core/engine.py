@@ -20,7 +20,8 @@ from core.analyzer import PacketAnalyzer
 from core.anomaly import AnomalyDetector, span
 from core.crypto_detector import CryptoDetector
 from core.dissect import LINK_NAMES, dissect
-from core.knowledge import explain
+from core.devices import maker
+from core.knowledge import explain, technique
 from core.netinfo import classify_ip, is_internal, service_name
 from core.threat import score_findings
 
@@ -97,6 +98,9 @@ class Engine:
         self._fresh_rows, self._fresh_count = deque(maxlen=1000), 0
         self._dirty_hosts, self._dirty_flows = {}, {}
         self._last_levels = {}
+        self.quiet = set()                              # addresses known from the system, without traffic so far
+        self.watcher, self.my_ips, self._my_macs = None, set(), set()         # names programs during a live capture
+        self._unnamed = {}                              # flow id -> flow still without a program
 
     # ── Input ───────────────────────────────────────────────────────────────
 
@@ -132,6 +136,10 @@ class Engine:
                     self._dirty_hosts[h.id] = h
             if flow:
                 self._dirty_flows[flow.id] = flow
+                if self.watcher and not flow.program and (flow.client in self.my_ips or flow.server in self.my_ips):
+                    if flow.pkts_c + flow.pkts_s == 1:
+                        self.watcher.poke()
+                    self._unnamed[flow.id] = (flow, pkt["id"])
         return pkt
 
     def _keep_row(self, pkt, src, dst, flow):
@@ -191,15 +199,67 @@ class Engine:
         host = self.hosts.get(ip)
         if host is None:
             host = self.hosts[ip] = Host(self._host_id, ip, ts)
+            if ip in self.my_ips:
+                host.kind = "private"                   # even with a public IPv6 address
             self._host_id += 1
             name = self.names.get(ip)
             if name:
                 host.names.append(name)
             if len(self.hosts) > _TRACKED_HOSTS:
-                self.hosts.popitem(last=False)
+                self.quiet.discard(self.hosts.popitem(last=False)[0])
         else:
             self.hosts.move_to_end(ip)
+            if ip in self.quiet:                        # known before, and now it has spoken
+                self.quiet.discard(ip)
+                host.first = host.last = ts
         return host
+
+    # ── What the system knows (live capture on this computer) ───────────────
+
+    def know_me(self, ips, macs=()):
+        """These addresses belong to the computer NetScope runs on."""
+        self.my_ips, self.anomaly.mine, self._my_macs = set(ips), set(ips), {m.lower() for m in macs}
+        for ip in self.my_ips & set(self.hosts):        # packets can arrive before this is known
+            host = self.hosts[ip]
+            host.kind = "private"
+            self._dirty_hosts[host.id] = host
+
+    def add_neighbours(self, devices):
+        """Show local devices that haven't sent anything: [(address, hardware address)]."""
+        for ip, mac in devices:
+            if ip not in self.hosts and len(self.quiet) < 500:
+                host = self._host(ip, 0)
+                host.mac = mac.lower()
+                self.quiet.add(ip)
+                self._dirty_hosts[host.id] = host
+
+    def _name_programs(self):
+        """Find the program behind connections of this computer."""
+        now = self.analyzer.last_ts
+        for fid, (flow, pid) in list(self._unnamed.items()):
+            mine = (flow.client, flow.cport) if flow.client in self.my_ips else (flow.server, flow.sport)
+            name = self.watcher.find(flow.proto, *mine, flow.start, flow.last)
+            if name:
+                flow.program = name
+                self._dirty_flows[fid] = flow
+                if flow.client in self.my_ips:
+                    self.anomaly.program(name, flow, pid)
+            if name or now - flow.last > 5:
+                del self._unnamed[fid]
+
+    def programs(self):
+        """[name, connections, bytes sent, bytes received] for this computer, busiest first."""
+        if not self.watcher:
+            return []
+        found = {}
+        for f in self.analyzer.conversations:
+            if f.program:
+                row = found.setdefault(f.program, [f.program, 0, 0, 0])
+                out, back = (f.bytes_c, f.bytes_s) if f.client in self.my_ips else (f.bytes_s, f.bytes_c)
+                row[1] += 1
+                row[2] += out
+                row[3] += back
+        return sorted(found.values(), key=lambda r: -(r[2] + r[3]))[:40]
 
     # ── Names ───────────────────────────────────────────────────────────────
 
@@ -249,7 +309,7 @@ class Engine:
         return round(ts - (self.timeline.start or 0), 6)
 
     def _gateway_macs(self):
-        return {m for m, n in self._router_macs.most_common(2) if n >= 3}
+        return {m for m, n in self._router_macs.most_common(3) if n >= 3 and m.lower() not in self._my_macs}
 
     def _role(self, host, gateways):
         if host.kind in ("multicast", "broadcast") or host.ip.endswith(".255"):
@@ -261,15 +321,17 @@ class Engine:
         return "server" if host.serves else "device"
 
     def _public_host(self, host, score, gateways):
+        quiet = host.ip in self.quiet
         guess = ("Windows" if 64 < host.ttl <= 128 else "Linux, macOS or mobile" if 32 < host.ttl <= 64
                  else "Network equipment" if host.ttl > 128 else "")
         role = self._role(host, gateways)
         return {
             "i": host.id, "ip": host.ip, "name": host.names[0] if host.names else "", "names": host.names[1:],
             "kind": host.kind, "role": role, "mac": host.mac if role != "internet" else "",
+            "maker": maker(host.mac) if host.mac and role not in ("internet", "group") else "", "me": host.ip in self.my_ips, "quiet": quiet,
             "os": guess if role in ("device", "server", "gateway") else "",
             "packets": host.packets, "sent": host.sent, "received": host.received,
-            "first": self._rel(host.first), "last": self._rel(host.last), "peers": len(host.peers),
+            "first": 0 if quiet else self._rel(host.first), "last": 0 if quiet else self._rel(host.last), "peers": len(host.peers),
             "serves": sorted(host.serves)[:20],
             "score": score["score"] if score else 0, "level": score["level"] if score else "clean",
             "findings": score["findings"] if score else [],
@@ -285,16 +347,21 @@ class Engine:
             "state": f.state if f.proto == "TCP" else "", "start": self._rel(f.start), "last": self._rel(f.last),
             "pa": f.pkts_c, "pb": f.pkts_s, "ba": f.bytes_c, "bb": f.bytes_s, "da": f.data_c, "db": f.data_s,
             "rtt": round(f.rtt, 2) if f.rtt is not None else None, "resent": f.retrans,
-            "tls": f.tls, "ja3": f.ja3, "alpn": list(f.alpn),
+            "tls": f.tls, "ja3": f.ja3, "alpn": list(f.alpn), "program": f.program,
         }
 
     def _public_finding(self, f):
         out = AnomalyDetector.public(f)
         about = explain(f["type"])
         out.update(title=about["title"], why=about["why"], harmless=about["harmless"],
-                   next=about["next"], attack=about["attack"],
+                   next=about["next"], attack=technique(self._technique(f, about["attack"])),
                    first=self._rel(f["first"]), last=self._rel(f["last"]))
         return out
+
+    def _technique(self, f, number):
+        # Scanning from outside is a different step than scanning from within
+        outside = f["attacker"] and self.anomaly._outside(f["attacker"])
+        return "T1595" if number == "T1046" and outside else number
 
     def _scores(self):
         return score_findings(self.anomaly.findings.values(), self.analyzer.last_ts,
@@ -308,7 +375,7 @@ class Engine:
             "start": self.timeline.start or 0, "duration": round(a.duration, 6),
             "malformed": a.malformed, "fragments": a.fragments, "resent": a.retransmissions,
             "connections": total, "connections_open": opened, "latency_ms": a.latency_ms(),
-            "hosts": len(self.hosts), "names_looked_up": len(self.dns),
+            "hosts": len(self.hosts) - len(self.quiet), "quiet": len(self.quiet), "names_looked_up": len(self.dns),
             "data_bytes": self.crypto.data_bytes, "encrypted_bytes": self.crypto.encrypted_bytes,
             "encrypted_pct": c["encrypted_pct"], "encryption": c["protocol_breakdown"],
             "rate": {"bytes": a.throughput[-1]["bytes"], "packets": a.throughput[-1]["pkts"]}
@@ -360,7 +427,7 @@ class Engine:
             "minor": [[h.id, h.ip] for h in ranked[MAX_HOSTS:] if h.id in used],
             "flows": [self._public_flow(f) for f in flows],
             "findings": [self._public_finding(f) for f in self._ranked_findings()],
-            "timeline": self.timeline.public(),
+            "timeline": self.timeline.public(), "programs": self.programs(),
             "dns": [[n, e[0], e[1], e[2]] for n, e in
                     sorted(self.dns.items(), key=lambda kv: -kv[1][0])[:500]],
             "columns": COLUMNS + (["raw"] if self.live else []),
@@ -369,6 +436,8 @@ class Engine:
 
     def changes(self, max_rows=400):
         """What is new since the last call (live view)."""
+        if self.watcher:
+            self._name_programs()
         scores, gateways = self._scores(), self._gateway_macs()
         hosts = dict(self._dirty_hosts)
         levels = {ip: (s["level"], s["score"]) for ip, s in scores.items()}
@@ -387,7 +456,7 @@ class Engine:
             "minor": [[h.id, h.ip] for h in ranked[300:1500]],
             "flows": [self._public_flow(f) for f in flows],
             "findings": [self._public_finding(f) for f in findings],
-            "timeline": self.timeline.public(),
+            "timeline": self.timeline.public(), "programs": self.programs(),
             "rows": rows, "rows_skipped": self._fresh_count - len(rows),
         }
         self._fresh_rows.clear()

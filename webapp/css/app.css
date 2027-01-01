@@ -110,6 +110,7 @@ button.wide { width: 100%; justify-content: center; min-height: 40px; }
 .overview h3 { margin-bottom: 8px; }
 .facts div { display: grid; grid-template-columns: 124px 1fr; gap: 12px; padding: 4px 0; }
 .facts dt { color: var(--muted); } .facts dd { overflow-wrap: anywhere; min-width: 0; }
+.steps { display: grid; gap: 10px; margin-top: 8px; } .steps dt { font-weight: 600; } .steps button { white-space: normal; }
 .meters { display: grid; gap: 7px; }
 .meters > * { display: grid; grid-template-columns: 1fr auto; gap: 3px 10px; background: none; border: 0; padding: 0; min-height: 0; border-radius: 0; width: 100%; }
 .meters button:hover span:first-child { text-decoration: underline; }

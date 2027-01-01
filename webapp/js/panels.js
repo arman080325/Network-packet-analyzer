@@ -2,12 +2,13 @@
 import { C, rowMatcher, shortName, textMatcher } from "./data.js";
 import { Table } from "./table.js";
 import { stateWord } from "./details.js";
-import { CONFIDENCE, LEVEL, ROLE, SEVERITY, bytes, clock, fill, h, icon, num, plural, portName, shortSpan, span } from "./ui.js";
+import { CONFIDENCE, LEVEL, SEVERITY, bytes, clock, fill, h, icon, num, plural, portName, roleOf, shortSpan, span } from "./ui.js";
 
-export function renderFindings(root, { cap, selection, open, startTour, live }) {
+export function renderFindings(root, { cap, selection, open, search, startTour, live }) {
   const s = cap.summary, v = cap.verdict, most = Math.max(1, ...cap.protocols.map((p) => p[2]));
   const top = [...cap.protocols].sort((a, b) => b[2] - a[2]).slice(0, 6), scroll = root.scrollTop;
   const serious = { danger: "critical", caution: "warning", ok: "clean" }[v.level];
+  const steps = attackSteps(cap.findings);
   fill(root,
     h("div", { class: "verdict" }, icon({ danger: "critical", caution: "warning", ok: "ok" }[v.level], serious), h("div", {}, h("h2", {}, v.title), h("p", {}, v.text))),
     cap.findings.length > 1 && !live ? h("button", { type: "button", class: "primary wide", onclick: startTour }, "Walk me through it") : null,
@@ -23,20 +24,40 @@ export function renderFindings(root, { cap, selection, open, startTour, live }) 
     h("section", { class: "overview" }, h("h3", {}, "Traffic by type"),
       h("div", { class: "meters" }, top.map(([name, packets, size]) => h("div", { title: `${plural(packets, "packet")}` }, h("span", {}, name), h("span", { class: "data soft" }, bytes(size)),
         h("i", { style: { width: `${Math.max(1, (100 * size) / most)}%` } }))))),
+    cap.programs.length ? h("section", { class: "overview" }, h("h3", {}, "Programs on this PC"),
+      h("div", { class: "meters" }, cap.programs.slice(0, 8).map(([name, talks, out, back]) => h("button", { type: "button", title: `${plural(talks, "conversation")}, ${bytes(out)} sent, ${bytes(back)} received`, onclick: () => search("talks", name) },
+        h("span", {}, name), h("span", { class: "data soft" }, bytes(out + back)), h("i", { style: { width: `${Math.max(1, (100 * (out + back)) / (cap.programs[0][2] + cap.programs[0][3] || 1))}%` } }))))) : null,
+    steps.length ? h("section", { class: "overview" }, h("h3", {}, "Attack techniques"),
+      h("p", { class: "soft" }, "Grouped by the attacker's goal, as in the MITRE ATT&CK catalogue."),
+      h("dl", { class: "steps" }, steps.map(([goal, list]) => h("div", {}, h("dt", {}, goal), list.map(([name, f]) =>
+        h("dd", {}, h("button", { type: "button", class: "quiet", onclick: () => open("finding", f.id) }, name))))))) : null,
     h("section", { class: "overview" }, h("h3", {}, "At a glance"), h("dl", { class: "facts" }, [
-      ["Packets", num(s.packets)], ["Data", bytes(s.bytes)], ["Length", span(s.duration)], ["Addresses", num(s.hosts)], ["Connections", num(s.connections)],
+      ["Packets", num(s.packets)], ["Data", bytes(s.bytes)], ["Length", span(s.duration)], ["Addresses", num(s.hosts)], ["Quiet devices", s.quiet ? num(s.quiet) : ""], ["Connections", num(s.connections)],
       ["Encrypted", s.data_bytes ? `${Math.round(s.encrypted_pct)}% of data` : ""], ["Typical response", s.latency_ms ? `${Math.round(s.latency_ms)} ms` : ""],
       ["Sent again", s.resent ? plural(s.resent, "packet") : ""], ["Damaged", s.malformed ? plural(s.malformed, "packet") : ""],
     ].filter((x) => x[1]).map(([k, x]) => h("div", {}, h("dt", {}, k), h("dd", {}, x))))));
   root.scrollTop = scroll;
 }
 
+// In the order an attack usually unfolds
+const GOALS = ["Reconnaissance", "Execution", "Credential Access", "Discovery", "Command and Control", "Exfiltration", "Impact"];
+
+function attackSteps(findings) {
+  const goals = new Map();
+  for (const f of findings) if (f.attack) {
+    if (!goals.has(f.attack.tactic)) goals.set(f.attack.tactic, new Map());
+    const names = goals.get(f.attack.tactic);
+    if (!names.has(f.attack.name)) names.set(f.attack.name, f);
+  }
+  return [...goals].sort((a, b) => GOALS.indexOf(a[0]) - GOALS.indexOf(b[0])).map(([goal, names]) => [goal, [...names]]);
+}
+
 const flag = (level) => (level === "clean" ? null : icon(LEVEL[level].icon, LEVEL[level].cls));
 
 const HINTS = {
   packets: { text: "Search packets by name, address, port or words", tips: [["Sign-in pages", "login"], ["Name lookups", "app:dns"], ["Without encryption", "app:http"], ["New connections", "flag:syn -flag:ack"], ["Sent again", "note:resent"]] },
-  talks: { text: "Search conversations by name, address or service", tips: [["Web, encrypted", "tls"], ["File sharing", "smb"], ["Refused", "refused"], ["No answer", "opening"]] },
-  devices: { text: "Search devices by name, address or role", tips: [["Likely attackers", "attacker"], ["Affected", "affected"], ["On your network", "-internet"]] },
+  talks: { text: "Search conversations by name, address, service or program", tips: [["Web, encrypted", "tls"], ["File sharing", "smb"], ["Refused", "refused"], ["No answer", "opening"]] },
+  devices: { text: "Search devices by name, address or role", tips: [["Likely attackers", "attacker"], ["Affected", "affected"], ["On your network", "-internet"], ["Quiet", "quiet"]] },
 };
 
 /** One searchable table. `kind` is packets, talks or devices. */
@@ -76,6 +97,7 @@ export class View {
       { title: "From", width: "minmax(90px,1fr)", cell: (f) => cap().name(f.a), sort: (f) => cap().name(f.a), narrow: false },
       { title: "To", width: "minmax(110px,1.4fr)", cell: (f) => (this.table?.narrow ? h("span", { class: "two" }, h("span", {}, f.host || cap().name(f.b)), h("span", { class: "soft" }, `from ${cap().name(f.a)}`)) : f.host || cap().name(f.b)), sort: (f) => f.host || cap().name(f.b) },
       { title: "Service", width: "minmax(70px,.7fr)", cell: (f) => f.app || (f.sport ? portName(f.sport) : f.proto), sort: (f) => f.app || f.proto },
+      { title: "Program", width: "minmax(90px,1fr)", cell: (f) => f.program, sort: (f) => f.program.toLowerCase(), narrow: false, when: () => cap()?.programs.length > 0 },
       { title: "Result", width: "minmax(90px,1fr)", cell: stateWord, sort: stateWord, narrow: false },
       { title: "Lasted", width: "84px", end: true, cell: (f) => shortSpan(f.last - f.start), sort: (f) => f.last - f.start, narrow: false },
       { title: "Data", width: "72px", end: true, cell: (f) => mono(bytes(f.ba + f.bb)), sort: (f) => f.ba + f.bb }];
@@ -84,7 +106,7 @@ export class View {
       { title: "Name", width: "minmax(110px,1.3fr)", cell: (x) => (this.table?.narrow ? h("span", { class: "two" }, h("span", {}, shortName(x)), h("span", { class: "soft" }, LEVEL[x.level].word)) : shortName(x)), sort: (x) => shortName(x).toLowerCase() },
       { title: "Address", width: "minmax(110px,1fr)", cell: (x) => mono(x.ip), sort: (x) => x.ip.split(".").map((p) => p.padStart(3, "0")).join("."), narrow: false },
       { title: "Status", width: "minmax(110px,1fr)", cell: (x) => LEVEL[x.level].word, sort: (x) => x.score, narrow: false },
-      { title: "Role", width: "minmax(90px,.8fr)", cell: (x) => ROLE[x.role], sort: (x) => ROLE[x.role], narrow: false },
+      { title: "Role", width: "minmax(90px,.8fr)", cell: roleOf, sort: roleOf, narrow: false },
       { title: "Sent", width: "72px", end: true, cell: (x) => mono(bytes(x.sent)), sort: (x) => x.sent },
       { title: "Received", width: "84px", end: true, cell: (x) => mono(bytes(x.received)), sort: (x) => x.received }];
   }
@@ -110,10 +132,10 @@ export class View {
     } else if (this.kind === "talks") {
       items = [...cap.flows.values()].filter(textMatcher(text, (f) => {
         const a = cap.hosts.get(f.a), b = cap.hosts.get(f.b);
-        return `${a?.ip} ${a?.name} ${b?.ip} ${b?.name} ${f.host} ${f.app} ${f.proto} ${f.sport} ${f.state} ${stateWord(f)} ${f.tls}`;
+        return `${a?.ip} ${a?.name} ${b?.ip} ${b?.name} ${f.host} ${f.app} ${f.proto} ${f.sport} ${f.state} ${stateWord(f)} ${f.tls} ${f.program}`;
       })).sort((a, b) => a.start - b.start);
     } else {
-      items = [...cap.hosts.values()].filter((x) => !x.minor && x.role !== "group").filter(textMatcher(text, (x) => `${x.ip} ${x.name} ${x.names.join(" ")} ${ROLE[x.role]} ${LEVEL[x.level].word} ${x.mac} ${x.serves.map(portName).join(" ")}`))
+      items = [...cap.hosts.values()].filter((x) => !x.minor && x.role !== "group").filter(textMatcher(text, (x) => `${x.ip} ${x.name} ${x.names.join(" ")} ${roleOf(x)} ${x.maker} ${LEVEL[x.level].word} ${x.mac} ${x.serves.map(portName).join(" ")}`))
         .sort((a, b) => b.score - a.score || (a.role === "internet") - (b.role === "internet") || b.sent + b.received - a.sent - a.received);
     }
     this.table.show(items, keep);
